@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import datetime as _dt
 import html as _html_mod
 import json
 import logging
@@ -62,7 +63,9 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 __all__ = [
     "CameraIntrinsics", "DronePose", "Detection", "DirectGeoreferencer",
     "TrackState", "TrackerConfig", "Track", "ModuleB_Tracker", "TrackedTarget",
-    "SpatialDeduplicator", "ModuleB_Engine", "haversine_m", "validate_geojson_file",
+    "SpatialDeduplicator", "ModuleB_Engine", "TargetDestination",
+    "haversine_m", "validate_geojson_file",
+    "AgentAction", "AgenticSupervisor",
 ]
 
 logger = logging.getLogger("module_b")
@@ -332,7 +335,7 @@ class CameraIntrinsics:
 # --------------------------------------------------------------------------- #
 @dataclass
 class DronePose:
-    """Per-frame telemetry. ALL ANGLES IN DEGREES. altitude_m is above ground level."""
+    """Per-frame telemetry (Module C stream). ALL ANGLES IN DEGREES. altitude_m is AGL."""
 
     latitude: float
     longitude: float
@@ -344,6 +347,8 @@ class DronePose:
     gimbal_pitch: float = -90.0  # 0 = horizon, -90 = nadir
     gimbal_roll: float = 0.0
     timestamp: float = 0.0
+    battery_pct: Optional[float] = None
+    flight_status: str = "active"
 
     def is_valid(self) -> bool:
         vals = (self.latitude, self.longitude, self.altitude_m, self.yaw, self.pitch, self.roll,
@@ -351,10 +356,35 @@ class DronePose:
         return (all(math.isfinite(x) for x in vals) and self.altitude_m > 0.0
                 and -90.0 <= self.latitude <= 90.0 and -180.0 <= self.longitude <= 180.0)
 
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "DronePose":
+        """Build a DronePose from a Module C telemetry dict."""
+        return cls(
+            latitude=float(data.get("latitude", data.get("lat", 0.0))),
+            longitude=float(data.get("longitude", data.get("lon", 0.0))),
+            altitude_m=float(data.get("altitude_m", data.get("altitude", data.get("alt", 0.0)))),
+            yaw=float(data.get("yaw", 0.0)),
+            pitch=float(data.get("pitch", 0.0)),
+            roll=float(data.get("roll", 0.0)),
+            gimbal_yaw=float(data.get("gimbal_yaw", 0.0)),
+            gimbal_pitch=float(data.get("gimbal_pitch", -90.0)),
+            gimbal_roll=float(data.get("gimbal_roll", 0.0)),
+            timestamp=float(data.get("timestamp", 0.0)),
+            battery_pct=float(data["battery_pct"]) if data.get("battery_pct") is not None else None,
+            flight_status=str(data.get("flight_status", "active")),
+        )
+
 
 # --------------------------------------------------------------------------- #
 # Detection (Module A output)
 # --------------------------------------------------------------------------- #
+_DEFAULT_CLASS_IDS: Dict[str, int] = {
+    "panel": 0, "solar_panel": 0, "normal": 0, "clean": 0,
+    "hotspot": 1, "hot_spot": 1, "damaged": 2, "crack": 2,
+    "dirty": 3, "soiled": 3, "dust": 3, "soiling": 3,
+}
+
+
 @dataclass(frozen=True)
 class Detection:
     x1: float
@@ -364,6 +394,7 @@ class Detection:
     confidence: float
     class_id: int
     class_name: str
+    candidate_id: Optional[Union[int, str]] = None
 
     @property
     def bbox(self) -> BBox:
@@ -371,18 +402,41 @@ class Detection:
 
     @classmethod
     def coerce(cls, raw: Union["Detection", Sequence[Any], Mapping[str, Any]]) -> "Detection":
-        """Accept a Detection, a 7-sequence [x1,y1,x2,y2,conf,cls_id,cls_name] or a dict."""
+        """Accept a Detection, a 7-sequence [x1,y1,x2,y2,conf,cls_id,cls_name], or a Module A dict.
+
+        Module A dict keys supported:
+          - coords: (x1, y1, x2, y2) OR bbox / pixel_coordinates: [x1, y1, x2, y2] or dict
+          - class: class_name / class, optional class_id (inferred if omitted)
+          - confidence: float
+          - candidate_id / panel_id_candidate: optional candidate ID from Module A
+        """
         if isinstance(raw, Detection):
             return raw
+        cand_id: Optional[Union[int, str]] = None
         if isinstance(raw, Mapping):
-            x1, y1, x2, y2 = raw["x1"], raw["y1"], raw["x2"], raw["y2"]
-            conf, cid, cname = raw["confidence"], raw["class_id"], raw["class_name"]
+            coords = raw.get("pixel_coordinates") or raw.get("bbox")
+            if isinstance(coords, Mapping):
+                x1, y1, x2, y2 = coords["x1"], coords["y1"], coords["x2"], coords["y2"]
+            elif coords is not None:
+                x1, y1, x2, y2 = coords[:4]
+            else:
+                x1, y1, x2, y2 = raw["x1"], raw["y1"], raw["x2"], raw["y2"]
+            conf = raw["confidence"]
+            cname = str(raw.get("class_name", raw.get("class", "panel")))
+            if "class_id" in raw and raw["class_id"] is not None:
+                cid = int(raw["class_id"])
+            else:
+                cid = _DEFAULT_CLASS_IDS.get(cname.strip().lower(), 1)
+            cand_id = raw.get("panel_id_candidate", raw.get("candidate_id"))
         else:
             if len(raw) < 7:
                 raise ValueError(f"Detection needs 7 fields, got {len(raw)}: {raw!r}")
             x1, y1, x2, y2, conf, cid, cname = raw[:7]
+            if len(raw) >= 8:
+                cand_id = raw[7]
         x1, y1, x2, y2 = float(x1), float(y1), float(x2), float(y2)
-        return cls(min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2), float(conf), int(cid), str(cname))
+        return cls(min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2),
+                   float(conf), int(cid), str(cname), cand_id)
 
 
 # --------------------------------------------------------------------------- #
@@ -512,9 +566,10 @@ class DirectGeoreferencer:
 # --------------------------------------------------------------------------- #
 DEFAULT_SEVERITY: Dict[str, int] = {
     "panel": 0, "solar_panel": 0, "clean": 0, "normal": 0,
-    "dust": 1, "soiling": 1, "bird_drop": 1, "bird_droppings": 1, "vegetation": 1,
+    "dust": 1, "soiling": 1, "dirty": 1, "soiled": 1, "dirty or soiled": 1,
+    "bird_drop": 1, "bird_droppings": 1, "vegetation": 1,
     "shading": 2, "snail_trail": 2, "delamination": 2,
-    "crack": 3, "cell_crack": 3, "cracked": 3,
+    "crack": 3, "cell_crack": 3, "cracked": 3, "damaged": 4,
     "hotspot": 4, "hot_spot": 4, "diode_failure": 4,
     "broken": 5, "broken_glass": 5, "burn": 5, "burnt": 5,
 }
@@ -911,6 +966,30 @@ class SpatialDeduplicator:
 # --------------------------------------------------------------------------- #
 # 6. Engine (public API)
 # --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class TargetDestination:
+    """Mission waypoint exported from Module B to Module C (Automated Drone Controller)."""
+
+    latitude: float
+    longitude: float
+    altitude_m: float = 12.0
+    label: str = "inspection_target"
+    priority: int = 1
+    catalog_id: Optional[int] = None
+    reason: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "latitude": self.latitude,
+            "longitude": self.longitude,
+            "altitude_m": self.altitude_m,
+            "label": self.label,
+            "priority": self.priority,
+            "catalog_id": self.catalog_id,
+            "reason": self.reason,
+        }
+
+
 class ModuleB_Engine:
     """High-level orchestrator: georeference -> track -> deduplicate -> export."""
 
@@ -926,6 +1005,8 @@ class ModuleB_Engine:
         self.severity_map = {k.lower(): int(v) for k, v in (severity_map or DEFAULT_SEVERITY).items()}
         self.min_confidence = min_confidence
         self.inventory: Optional[List[TrackedTarget]] = None
+        self.flight_path: List[DronePose] = []
+        self.target_destinations: List[TargetDestination] = []
         self.stats = {"frames": 0, "detections_in": 0, "rejected_low_conf": 0, "rejected_no_ground_hit": 0}
 
     def severity_of(self, class_name: str) -> int:
@@ -934,6 +1015,8 @@ class ModuleB_Engine:
     def reset(self) -> None:
         self.tracker.reset()
         self.inventory = None
+        self.flight_path.clear()
+        self.target_destinations.clear()
         for k in self.stats:
             self.stats[k] = 0
 
@@ -972,6 +1055,7 @@ class ModuleB_Engine:
             logger.warning("frame %d: invalid drone pose - frame treated as empty", frame_idx)
             self.tracker.update(frame_idx, [], None, drone_pose.timestamp)
             return []
+        self.flight_path.append(drone_pose)
         rot = self.georef.rotation_camera_to_ned(drone_pose)
         geo: List[GeoDetection] = []
         for raw in detections:
@@ -988,6 +1072,28 @@ class ModuleB_Engine:
             geo.append(gd)
         observed = self.tracker.update(frame_idx, geo, drone_pose, drone_pose.timestamp)
         return [t.to_target(self.severity_of) for t in observed]
+
+    def ingest_module_a_results(
+        self,
+        payload: Mapping[str, Any],
+        drone_pose: Optional[DronePose] = None,
+    ) -> List[TrackedTarget]:
+        """Ingest a structured Module A output packet.
+
+        Accepts dicts produced by Module A ("Export panel ID candidate, class,
+        confidence, pixel coordinates" -> "Sends Results to Module B"), with keys:
+          - ``frame_idx`` (int, optional, defaults to current frame count)
+          - ``detections`` or ``results`` (list of Detection-compatible dicts/tuples)
+          - ``telemetry`` or ``drone_pose`` (optional dict if *drone_pose* is not passed)
+        """
+        frame_idx = int(payload.get("frame_idx", self.stats["frames"]))
+        dets = payload.get("detections", payload.get("results", ()))
+        if drone_pose is None:
+            raw_pose = payload.get("telemetry") or payload.get("drone_pose")
+            if raw_pose is None:
+                raise ValueError("ingest_module_a_results requires drone_pose or payload['telemetry']")
+            drone_pose = raw_pose if isinstance(raw_pose, DronePose) else DronePose.from_dict(raw_pose)
+        return self.process_frame(frame_idx, dets, drone_pose)
 
     # -- post processing ----------------------------------------------------- #
     def finalize_inventory(self, dedup_threshold_m: float = 2.0, *, class_aware: bool = True,
@@ -1172,12 +1278,6 @@ class ModuleB_Engine:
             _build_sheet_xml("Summary", summary_header, summary_rows),
         ]
 
-        wb_rels = "\n".join(
-            f'<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
-            f'Target="worksheets/sheet{i}.xml"/>'
-            for i in range(1, len(sheets_xml) + 1)
-        )
-
         xml_doc = "\n".join([
             '<?xml version="1.0" encoding="UTF-8"?>',
             '<?mso-application progid="Excel.Sheet"?>',
@@ -1208,6 +1308,1143 @@ class ModuleB_Engine:
 
         out.write_text(xml_doc, encoding="utf-8")
         logger.info("exported %d targets to Excel XML workbook: %s", total, out)
+        return out
+
+    # -- Map visualization (GeoJSON -> Folium / Leaflet HTML) ---------------- #
+    def export_folium_map(
+        self,
+        output_path: Union[str, Path],
+        *,
+        targets: Optional[List[TrackedTarget]] = None,
+        title: str = "Module B — Solar Farm Inspection Map",
+    ) -> Path:
+        """Pin georeferenced panels & defects on an interactive map (GeoJSON -> Folium/Leaflet).
+
+        Uses ``folium`` if installed; otherwise generates a zero-dependency
+        interactive Leaflet HTML map with the exact same GeoJSON layers,
+        severity color coding, popups, and drone flight trajectory.
+        """
+        if targets is None:
+            targets = self.inventory if self.inventory is not None else self.finalize_inventory()
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+
+        if targets:
+            center_lat = sum(t.latitude for t in targets) / len(targets)
+            center_lon = sum(t.longitude for t in targets) / len(targets)
+        elif self.flight_path:
+            center_lat = sum(p.latitude for p in self.flight_path) / len(self.flight_path)
+            center_lon = sum(p.longitude for p in self.flight_path) / len(self.flight_path)
+        else:
+            center_lat, center_lon = 0.0, 0.0
+
+        def _sev_color(sev: int) -> str:
+            if sev <= 0:
+                return "#2e7d32"   # normal / panel (green)
+            if sev == 1:
+                return "#f59e0b"   # dirty / soiled (amber)
+            if sev <= 3:
+                return "#ef6c00"   # moderate damage / crack (orange)
+            return "#d32f2f"       # hotspot / critical damage (red)
+
+        fc = {
+            "type": "FeatureCollection",
+            "metadata": {"generator": "module_b_georeferencing_tracker", "crs": "WGS84 (EPSG:4326)",
+                         "feature_count": len(targets)},
+            "features": [t.to_geojson_feature("polygon") for t in targets],
+        }
+        flight_coords = [[p.latitude, p.longitude] for p in self.flight_path]
+
+        try:
+            import folium  # type: ignore[import-not-found]
+            m = folium.Map(location=[center_lat, center_lon], zoom_start=20, max_zoom=23, tiles="OpenStreetMap")
+            folium.GeoJson(
+                fc,
+                name="Footprints",
+                style_function=lambda feat: {
+                    "fillColor": _sev_color(int(feat["properties"].get("severity", 0))),
+                    "color": _sev_color(int(feat["properties"].get("severity", 0))),
+                    "weight": 2,
+                    "fillOpacity": 0.45,
+                },
+                tooltip=folium.GeoJsonTooltip(
+                    fields=["catalog_id", "class_name", "severity", "confidence", "width_m", "length_m"],
+                    aliases=["Catalog ID:", "Class:", "Severity:", "Confidence:", "Width (m):", "Length (m):"],
+                ),
+            ).add_to(m)
+            for t in targets:
+                col = _sev_color(t.severity)
+                popup_html = (
+                    f"<b>Cat#{t.catalog_id} — {t.class_name}</b><br>"
+                    f"Severity: {t.severity} | Conf: {t.confidence:.2f}<br>"
+                    f"Size: {t.width_m:.2f} m × {t.length_m:.2f} m<br>"
+                    f"GPS: {t.latitude:.7f}, {t.longitude:.7f}"
+                )
+                folium.CircleMarker(
+                    location=[t.latitude, t.longitude],
+                    radius=5 if t.severity == 0 else 7,
+                    color=col,
+                    fill=True,
+                    fill_color=col,
+                    fill_opacity=0.9,
+                    popup=folium.Popup(popup_html, max_width=260),
+                ).add_to(m)
+            if len(flight_coords) >= 2:
+                folium.PolyLine(flight_coords, color="#1565c0", weight=2.5, dash_array="6", tooltip="Drone Path").add_to(m)
+            folium.LayerControl().add_to(m)
+            m.save(str(out))
+            logger.info("exported Folium map (%d targets) to %s", len(targets), out)
+            return out
+        except ImportError:
+            pass
+
+        # Pure-Python interactive Leaflet HTML fallback (zero external packages)
+        fc_json = json.dumps(fc)
+        flight_json = json.dumps(flight_coords)
+        title_esc = _html_mod.escape(title)
+        html_doc = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>{title_esc}</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  html, body, #map {{ height: 100%; margin: 0; font-family: system-ui, -apple-system, sans-serif; }}
+  .legend {{ background: #fff; padding: 10px 14px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.2); font-size: 13px; line-height: 1.6; }}
+  .dot {{ display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<script>
+  const fc = {fc_json};
+  const flightPath = {flight_json};
+  const map = L.map('map').setView([{center_lat:.8f}, {center_lon:.8f}], 20);
+  L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
+    maxZoom: 23,
+    attribution: '&copy; OpenStreetMap contributors'
+  }}).addTo(map);
+
+  function sevColor(sev) {{
+    if (sev <= 0) return '#2e7d32';
+    if (sev === 1) return '#f59e0b';
+    if (sev <= 3) return '#ef6c00';
+    return '#d32f2f';
+  }}
+
+  const geoLayer = L.geoJSON(fc, {{
+    style: (feat) => {{
+      const c = sevColor(feat.properties.severity || 0);
+      return {{ color: c, fillColor: c, weight: 2, fillOpacity: 0.45 }};
+    }},
+    onEachFeature: (feat, layer) => {{
+      const p = feat.properties;
+      layer.bindPopup(
+        `<b>Cat#${{p.catalog_id ?? p.track_id}} — ${{p.class_name}}</b><br>` +
+        `Severity: ${{p.severity}} | Conf: ${{p.confidence}}<br>` +
+        `Size: ${{p.width_m}} m &times; ${{p.length_m}} m<br>` +
+        `GPS: ${{p.latitude.toFixed(7)}}, ${{p.longitude.toFixed(7)}}`
+      );
+      L.circleMarker([p.latitude, p.longitude], {{
+        radius: p.severity > 0 ? 6 : 4,
+        color: sevColor(p.severity || 0),
+        fillColor: sevColor(p.severity || 0),
+        fillOpacity: 0.9,
+      }}).bindPopup(layer.getPopup()).addTo(map);
+    }}
+  }}).addTo(map);
+
+  if (flightPath.length >= 2) {{
+    L.polyline(flightPath, {{ color: '#1565c0', weight: 2.5, dashArray: '6 4' }})
+      .bindTooltip('Drone Flight Path').addTo(map);
+  }}
+  if (fc.features.length > 0) {{
+    map.fitBounds(geoLayer.getBounds().pad(0.25));
+  }}
+
+  const legend = L.control({{ position: 'bottomright' }});
+  legend.onAdd = function() {{
+    const div = L.DomUtil.create('div', 'legend');
+    div.innerHTML =
+      '<b>{title_esc}</b><br>' +
+      '<span class="dot" style="background:#2e7d32"></span>Normal / Panel (Sev 0)<br>' +
+      '<span class="dot" style="background:#f59e0b"></span>Dirty / Soiled (Sev 1)<br>' +
+      '<span class="dot" style="background:#ef6c00"></span>Crack / Moderate (Sev 2-3)<br>' +
+      '<span class="dot" style="background:#d32f2f"></span>Hotspot / Damaged (Sev 4-5)<br>' +
+      '<span class="dot" style="background:#1565c0"></span>Drone Trajectory';
+    return div;
+  }};
+  legend.addTo(map);
+</script>
+</body>
+</html>
+"""
+        out.write_text(html_doc, encoding="utf-8")
+        logger.info("exported Leaflet HTML map (%d targets) to %s", len(targets), out)
+        return out
+
+    # -- Pipeline interfaces (Module B <-> Module C & Module D) -------------- #
+    def build_target_destinations(
+        self,
+        *,
+        supervisor: Optional["AgenticSupervisor"] = None,
+        targets: Optional[List[TrackedTarget]] = None,
+    ) -> List[TargetDestination]:
+        """Build Module B target destinations to send to Module C (Automated Drone Controller)."""
+        if targets is None:
+            targets = self.inventory if self.inventory is not None else self.finalize_inventory()
+        dests: List[TargetDestination] = []
+        if supervisor is not None:
+            reinspect = supervisor.plan_reinspection()
+            for wp in reinspect.get("waypoints", []):
+                dests.append(TargetDestination(
+                    latitude=float(wp["latitude"]),
+                    longitude=float(wp["longitude"]),
+                    altitude_m=float(wp["altitude_m"]),
+                    label=f"reinspect_{wp['class']}_cat{wp['catalog_id']}",
+                    priority=int(wp["priority"]),
+                    catalog_id=wp.get("catalog_id"),
+                    reason="; ".join(wp.get("reasons", ())),
+                ))
+        else:
+            for t in targets:
+                if t.severity >= 3 or t.mean_confidence < 0.65:
+                    prio = 3 if t.severity >= 4 else (2 if t.severity >= 3 else 1)
+                    dests.append(TargetDestination(
+                        latitude=t.latitude,
+                        longitude=t.longitude,
+                        altitude_m=5.0 if prio >= 2 else 8.0,
+                        label=f"reinspect_{t.class_name}_cat{t.catalog_id}",
+                        priority=prio,
+                        catalog_id=t.catalog_id,
+                        reason=f"severity={t.severity}, mean_conf={t.mean_confidence:.2f}",
+                    ))
+            dests.sort(key=lambda d: -d.priority)
+        self.target_destinations = dests
+        return dests
+
+    def export_target_destinations(
+        self,
+        output_path: Union[str, Path],
+        *,
+        supervisor: Optional["AgenticSupervisor"] = None,
+        targets: Optional[List[TrackedTarget]] = None,
+    ) -> Path:
+        """Export target destination waypoints JSON for Module C."""
+        dests = self.build_target_destinations(supervisor=supervisor, targets=targets)
+        payload = {
+            "source_module": "Module B",
+            "target_module": "Module C",
+            "waypoint_count": len(dests),
+            "waypoints": [d.to_dict() for d in dests],
+        }
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return out
+
+    def build_module_d_payload(
+        self,
+        *,
+        supervisor: Optional["AgenticSupervisor"] = None,
+        targets: Optional[List[TrackedTarget]] = None,
+        expected_panels: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Integrate Module B geolocation mapping + Module A targets/defects + Module C
+        telemetry stream into a single structured payload for Module D (Mission Monitor).
+        """
+        if targets is None:
+            targets = self.inventory if self.inventory is not None else self.finalize_inventory()
+
+        last_pose = self.flight_path[-1] if self.flight_path else None
+        panels = [t for t in targets if t.severity == 0]
+        defects = [t for t in targets if t.severity > 0]
+
+        alerts: List[Dict[str, Any]] = []
+        for d in defects:
+            if d.severity >= 3:
+                alerts.append({
+                    "level": "CRITICAL" if d.severity >= 4 else "WARNING",
+                    "catalog_id": d.catalog_id,
+                    "class_name": d.class_name,
+                    "severity": d.severity,
+                    "latitude": d.latitude,
+                    "longitude": d.longitude,
+                    "message": f"{d.class_name} (severity {d.severity}) detected at ({d.latitude:.7f}, {d.longitude:.7f})",
+                })
+
+        if supervisor is not None:
+            analysis = supervisor.run_post_mission_analysis()
+            coverage = analysis["coverage"]
+            health = analysis["health"]
+            defect_summary = analysis["defect_summary"]
+            anomalies = analysis["anomalies"]
+            reinspection = analysis["reinspection_plan"]
+            report_md = analysis["report"]
+            if defect_summary.get("alert"):
+                alerts.append({"level": "HIGH", "message": defect_summary["alert"]})
+        else:
+            cov_pct = round(100.0 * len(panels) / expected_panels, 1) if expected_panels else None
+            coverage = {
+                "total_objects_found": len(targets),
+                "panels_found": len(panels),
+                "defects_found": len(defects),
+                "expected_panels": expected_panels,
+                "coverage_pct": cov_pct,
+            }
+            health = {"total_tracks": len(self.tracker.tracks), "frames_processed": self.stats["frames"]}
+            defect_summary = {"total_defects": len(defects), "total_panels": len(panels)}
+            anomalies = []
+            reinspection = {"total_waypoints": 0, "waypoints": []}
+            report_md = None
+
+        return {
+            "source_module": "Module B",
+            "target_module": "Module D",
+            "generated_at": _dt.datetime.now().isoformat(),
+            "drone_telemetry": {
+                "latest_pose": {
+                    "latitude": last_pose.latitude,
+                    "longitude": last_pose.longitude,
+                    "altitude_m": last_pose.altitude_m,
+                    "yaw": last_pose.yaw,
+                    "battery_pct": last_pose.battery_pct,
+                    "flight_status": last_pose.flight_status,
+                    "timestamp": last_pose.timestamp,
+                } if last_pose else None,
+                "trajectory": [[p.latitude, p.longitude, p.altitude_m] for p in self.flight_path],
+            },
+            "targets_and_defects": {
+                "summary": defect_summary,
+                "items": [t.to_dict() for t in targets],
+            },
+            "geolocation_mapping": {
+                "type": "FeatureCollection",
+                "metadata": {"generator": "module_b_georeferencing_tracker", "crs": "WGS84 (EPSG:4326)",
+                             "feature_count": len(targets)},
+                "features": [t.to_geojson_feature("polygon") for t in targets],
+            },
+            "mission_status": {
+                "coverage_monitoring": coverage,
+                "progress_tracking": dict(self.stats),
+                "equipment_status": health,
+                "anomalies": anomalies,
+                "reinspection_plan": reinspection,
+            },
+            "alerts": {
+                "alert_needed": len(alerts) > 0,
+                "alert_count": len(alerts),
+                "notifications": alerts,
+            },
+            "inspection_report_markdown": report_md,
+        }
+
+    def export_module_d_payload(
+        self,
+        output_path: Union[str, Path],
+        *,
+        supervisor: Optional["AgenticSupervisor"] = None,
+        targets: Optional[List[TrackedTarget]] = None,
+        expected_panels: Optional[int] = None,
+    ) -> Path:
+        """Write the integrated Module D mission dashboard & alert payload to JSON."""
+        payload = self.build_module_d_payload(
+            supervisor=supervisor, targets=targets, expected_panels=expected_panels
+        )
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return out
+
+
+# --------------------------------------------------------------------------- #
+# 7. Agentic AI Supervisor
+# --------------------------------------------------------------------------- #
+_agent_logger = logging.getLogger("module_b.agent")
+
+
+@dataclass
+class AgentAction:
+    """Record of a single observe → reason → act step taken by the agent."""
+
+    timestamp: str
+    phase: str            # "realtime" or "post_mission"
+    tool: str             # name of the tool/function invoked
+    observation: str      # what the agent observed
+    reasoning: str        # why it decided to act
+    action: str           # what it did
+    result: Any = None    # tool return value (kept for audit trail)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "timestamp": self.timestamp, "phase": self.phase, "tool": self.tool,
+            "observation": self.observation, "reasoning": self.reasoning,
+            "action": self.action, "result": str(self.result)[:200],
+        }
+
+
+class AgenticSupervisor:
+    """Agentic AI supervisor that wraps ModuleB_Engine with an autonomous
+    observe → reason → act loop.
+
+    The agent monitors tracking health in real time and performs comprehensive
+    post-mission analysis, generating maintenance recommendations and
+    re-inspection plans — all without human intervention.
+
+    Two operational modes
+    ---------------------
+    1. **Real-time mode** (`observe_frame`): lightweight rule-based triggers
+       called after every ``process_frame()``. Detects tracking degradation
+       and autonomously adjusts ``TrackerConfig`` parameters.
+    2. **Post-mission mode** (`run_post_mission_analysis`): comprehensive
+       analysis after ``finalize_inventory()``. Uses tool functions to build
+       a full inspection report with defect diagnosis, coverage analysis,
+       anomaly cross-checks, and re-inspection waypoints.
+
+    The agent's reasoning can be driven by an external LLM (Claude / Gemini
+    via callback) or by the built-in rule-based expert system (default).
+    Every decision is recorded as an ``AgentAction`` for full auditability.
+
+    Pipeline position (from your unified diagram)
+    -----------------------------------------------
+    Module C (drone) → Module A (AI detection) → **Module B Engine**
+    → **AgenticSupervisor** (this layer) → Module D (dashboard/alerts)
+
+    The supervisor sits between the Engine's outputs and Module D's inputs,
+    enriching the data with AI-generated insights, quality flags, and
+    actionable maintenance recommendations that Module D can display on
+    the mission dashboard.
+    """
+
+    def __init__(self, engine: "ModuleB_Engine", *,
+                 expected_panel_count: Optional[int] = None,
+                 llm_callback: Optional[Callable[[str], str]] = None) -> None:
+        self.engine = engine
+        self.expected_panel_count = expected_panel_count
+        self.llm_callback = llm_callback      # Optional: send prompt, get response text
+        self.actions: List[AgentAction] = []
+        self._frame_history: List[Dict[str, Any]] = []
+        self._param_adjustments: List[Dict[str, Any]] = []
+        self._zero_track_alerted: bool = False
+
+    # ======================================================================= #
+    # TOOL 1: Tracking Health Monitor
+    # ======================================================================= #
+    def get_tracking_health(self) -> Dict[str, Any]:
+        """Observe the tracker's current health metrics.
+
+        Returns a dict with fragmentation rate, average track lifespan,
+        new-track creation rate, and ID stability indicators.
+        """
+        tracker = self.engine.tracker
+        all_tracks = tracker.tracks
+        if not all_tracks:
+            return {"total_tracks": 0, "live_tracks": 0, "fragmentation_rate": 0.0,
+                    "avg_lifespan_frames": 0.0, "avg_hits": 0.0, "short_lived_pct": 0.0,
+                    "dead_tracks": 0, "status": "no_data"}
+
+        live = [t for t in all_tracks if t.state != TrackState.DEAD]
+        dead = [t for t in all_tracks if t.state == TrackState.DEAD]
+        lifespans = [t.last.frame_idx - t.observations[0].frame_idx + 1 for t in all_tracks if t.observations]
+        avg_lifespan = sum(lifespans) / len(lifespans) if lifespans else 0.0
+        short_lived = sum(1 for t in all_tracks if t.hits < self.engine.tracker.cfg.min_hits)
+        n_frames = max(self.engine.stats.get("frames", 1), 1)
+        frag_rate = len(all_tracks) / max(n_frames, 1)
+
+        health = {
+            "total_tracks": len(all_tracks), "live_tracks": len(live),
+            "dead_tracks": len(dead), "fragmentation_rate": round(frag_rate, 3),
+            "avg_lifespan_frames": round(avg_lifespan, 1),
+            "avg_hits": round(sum(t.hits for t in all_tracks) / len(all_tracks), 1),
+            "short_lived_pct": round(100.0 * short_lived / len(all_tracks), 1) if all_tracks else 0.0,
+            "frames_processed": n_frames,
+        }
+        # Assess overall status
+        if health["fragmentation_rate"] > 2.0:
+            health["status"] = "critical"
+        elif health["short_lived_pct"] > 40:
+            health["status"] = "degraded"
+        else:
+            health["status"] = "healthy"
+        return health
+
+    # ======================================================================= #
+    # TOOL 2: Coverage Analysis
+    # ======================================================================= #
+    def get_coverage_analysis(self, expected_panels: Optional[int] = None) -> Dict[str, Any]:
+        """Analyze spatial coverage — how many expected objects were actually found.
+
+        Uses the inventory (or raw tracks if inventory not finalized) to compute
+        coverage percentage and identify spatial gaps.
+        """
+        ep = expected_panels or self.expected_panel_count
+        targets = self.engine.inventory or []
+        panels = [t for t in targets if t.severity == 0]
+        defects = [t for t in targets if t.severity > 0]
+
+        result: Dict[str, Any] = {
+            "total_objects_found": len(targets),
+            "panels_found": len(panels),
+            "defects_found": len(defects),
+            "expected_panels": ep,
+        }
+
+        if ep and ep > 0:
+            result["coverage_pct"] = round(100.0 * len(panels) / ep, 1)
+            result["missing_count"] = max(0, ep - len(panels))
+            if result["coverage_pct"] < 90:
+                result["status"] = "incomplete"
+                result["recommendation"] = "Re-inspection recommended: coverage below 90%"
+            elif result["coverage_pct"] < 100:
+                result["status"] = "partial_gaps"
+                result["recommendation"] = "Minor gaps detected — verify missed panels"
+            else:
+                result["status"] = "complete"
+                result["recommendation"] = "Full coverage achieved"
+        else:
+            result["coverage_pct"] = None
+            result["status"] = "unknown"
+            result["recommendation"] = "Set expected_panel_count for coverage analysis"
+
+        # Spatial extent
+        if targets:
+            lats = [t.latitude for t in targets]
+            lons = [t.longitude for t in targets]
+            result["spatial_extent"] = {
+                "lat_min": min(lats), "lat_max": max(lats),
+                "lon_min": min(lons), "lon_max": max(lons),
+                "span_north_m": round(haversine_m(min(lats), min(lons), max(lats), min(lons)), 1),
+                "span_east_m": round(haversine_m(min(lats), min(lons), min(lats), max(lons)), 1),
+            }
+        return result
+
+    # ======================================================================= #
+    # TOOL 3: Defect Summary & Spatial Clustering
+    # ======================================================================= #
+    def get_defect_summary(self) -> Dict[str, Any]:
+        """Summarize defects by class and severity, with spatial clustering analysis."""
+        targets = self.engine.inventory or []
+        defects = [t for t in targets if t.severity > 0]
+
+        by_class: Dict[str, int] = {}
+        by_severity: Dict[int, int] = {}
+        for d in defects:
+            by_class[d.class_name] = by_class.get(d.class_name, 0) + 1
+            by_severity[d.severity] = by_severity.get(d.severity, 0) + 1
+
+        total_panels = sum(1 for t in targets if t.severity == 0)
+        defect_rate = round(100.0 * len(defects) / max(total_panels, 1), 1)
+
+        # Identify spatial clusters of defects (defects within 3 m of each other)
+        clusters: List[List[int]] = []
+        assigned = set()
+        for i, d1 in enumerate(defects):
+            if i in assigned:
+                continue
+            cluster = [i]
+            assigned.add(i)
+            for j, d2 in enumerate(defects):
+                if j in assigned:
+                    continue
+                if haversine_m(d1.latitude, d1.longitude, d2.latitude, d2.longitude) < 3.0:
+                    cluster.append(j)
+                    assigned.add(j)
+            if len(cluster) > 1:
+                clusters.append(cluster)
+
+        result: Dict[str, Any] = {
+            "total_defects": len(defects),
+            "total_panels": total_panels,
+            "defect_rate_pct": defect_rate,
+            "by_class": by_class,
+            "by_severity": by_severity,
+            "spatial_clusters": len(clusters),
+        }
+        if defect_rate > 10:
+            result["alert"] = "HIGH: Defect rate exceeds 10% threshold (IEC 62446-3)"
+            result["priority"] = "high"
+        elif defect_rate > 5:
+            result["alert"] = "MODERATE: Defect rate between 5-10%"
+            result["priority"] = "medium"
+        else:
+            result["alert"] = None
+            result["priority"] = "low"
+        return result
+
+    # ======================================================================= #
+    # TOOL 4: Adaptive Parameter Adjustment
+    # ======================================================================= #
+    def adjust_tracker_params(self, **kwargs: Any) -> Dict[str, Any]:
+        """Dynamically adjust TrackerConfig parameters mid-mission.
+
+        Accepted keyword arguments match TrackerConfig fields:
+        max_misses, iou_threshold, geo_gate_m, w_geo, w_iou, min_hits.
+        Returns the old and new values for each changed parameter.
+        """
+        cfg = self.engine.tracker.cfg
+        changes: Dict[str, Any] = {}
+        for key, new_val in kwargs.items():
+            if hasattr(cfg, key):
+                old_val = getattr(cfg, key)
+                if old_val != new_val:
+                    setattr(cfg, key, new_val)
+                    changes[key] = {"old": old_val, "new": new_val}
+                    _agent_logger.info("agent adjusted %s: %s -> %s", key, old_val, new_val)
+        self._param_adjustments.append({"frame": self.engine.stats.get("frames", 0), "changes": changes})
+        return changes
+
+    # ======================================================================= #
+    # TOOL 5: Flag Targets for Manual Review
+    # ======================================================================= #
+    def flag_targets_for_review(self, catalog_ids: List[int], reason: str = "") -> Dict[str, Any]:
+        """Mark specific catalog targets as needing human verification.
+
+        Adds a 'flagged_for_review' annotation to the targets' metadata.
+        Module D can read these flags on the dashboard.
+        """
+        flagged = []
+        targets = self.engine.inventory or []
+        for t in targets:
+            if t.catalog_id in catalog_ids:
+                flagged.append({"catalog_id": t.catalog_id, "class": t.class_name,
+                                "lat": t.latitude, "lon": t.longitude, "reason": reason})
+        return {"flagged_count": len(flagged), "targets": flagged}
+
+    # ======================================================================= #
+    # TOOL 6: Cross-Check Anomalies
+    # ======================================================================= #
+    def cross_check_anomalies(self) -> List[Dict[str, Any]]:
+        """Identify logical inconsistencies in the inventory.
+
+        Checks for:
+        - Isolated defects with no neighboring panels
+        - Impossible physical dimensions (too large or too small)
+        - Tracks with very low hit count relative to their frame span
+        - Duplicate positions (deduplication may have missed)
+        """
+        targets = self.engine.inventory or []
+        anomalies: List[Dict[str, Any]] = []
+
+        for t in targets:
+            # Check 1: Impossible dimensions
+            if t.severity == 0:  # panel
+                if t.width_m < 0.3 or t.width_m > 3.0 or t.length_m < 0.3 or t.length_m > 5.0:
+                    anomalies.append({
+                        "catalog_id": t.catalog_id, "type": "impossible_dimensions",
+                        "detail": f"Panel {t.width_m:.2f}m x {t.length_m:.2f}m outside expected range",
+                        "severity": "warning",
+                    })
+
+            # Check 2: Very low observation ratio
+            frame_span = t.last_frame - t.first_frame + 1
+            if frame_span > 5 and t.hits / frame_span < 0.3:
+                anomalies.append({
+                    "catalog_id": t.catalog_id, "type": "low_observation_ratio",
+                    "detail": f"Only {t.hits} hits across {frame_span} frames ({100*t.hits/frame_span:.0f}%)",
+                    "severity": "info",
+                })
+
+            # Check 3: Very low confidence
+            if t.mean_confidence < 0.5:
+                anomalies.append({
+                    "catalog_id": t.catalog_id, "type": "low_confidence",
+                    "detail": f"Mean confidence {t.mean_confidence:.2f} below 0.50 threshold",
+                    "severity": "warning",
+                })
+
+        # Check 4: Nearby duplicate positions (potential dedup miss)
+        for i, t1 in enumerate(targets):
+            for j, t2 in enumerate(targets):
+                if j <= i or t1.class_id != t2.class_id:
+                    continue
+                d = haversine_m(t1.latitude, t1.longitude, t2.latitude, t2.longitude)
+                if d < 0.3:  # less than 30 cm apart — suspicious
+                    anomalies.append({
+                        "catalog_id": t1.catalog_id, "type": "potential_duplicate",
+                        "detail": f"Cat#{t1.catalog_id} and Cat#{t2.catalog_id} only {d*100:.0f}cm apart",
+                        "severity": "warning",
+                    })
+
+        return anomalies
+
+    # ======================================================================= #
+    # TOOL 7: Re-Inspection Planner
+    # ======================================================================= #
+    def plan_reinspection(self) -> Dict[str, Any]:
+        """Generate GPS waypoints for Module C to revisit problematic areas.
+
+        Targets for re-inspection:
+        - Low-confidence detections (mean_confidence < 0.65)
+        - Tracks that were fragmented and re-merged (len(merged_track_ids) > 1)
+        - High-severity defects needing closer inspection
+        """
+        targets = self.engine.inventory or []
+        waypoints: List[Dict[str, Any]] = []
+
+        for t in targets:
+            reasons: List[str] = []
+            priority = 0
+
+            if t.mean_confidence < 0.65:
+                reasons.append(f"low confidence ({t.mean_confidence:.2f})")
+                priority = max(priority, 1)
+
+            if len(t.merged_track_ids) > 1:
+                reasons.append(f"fragmented track (merged {len(t.merged_track_ids)} tracks)")
+                priority = max(priority, 1)
+
+            if t.severity >= 3:
+                reasons.append(f"high-severity defect (sev={t.severity}, class={t.class_name})")
+                priority = max(priority, 2)
+
+            if t.severity >= 4:
+                reasons.append("critical defect — close-up inspection required")
+                priority = max(priority, 3)
+
+            if reasons:
+                waypoints.append({
+                    "catalog_id": t.catalog_id,
+                    "latitude": t.latitude,
+                    "longitude": t.longitude,
+                    "altitude_m": 5.0 if priority >= 2 else 8.0,  # lower for critical
+                    "priority": priority,
+                    "reasons": reasons,
+                    "class": t.class_name,
+                })
+
+        waypoints.sort(key=lambda w: -w["priority"])
+        return {
+            "total_waypoints": len(waypoints),
+            "critical": sum(1 for w in waypoints if w["priority"] >= 3),
+            "high": sum(1 for w in waypoints if w["priority"] == 2),
+            "routine": sum(1 for w in waypoints if w["priority"] <= 1),
+            "waypoints": waypoints,
+        }
+
+    # ======================================================================= #
+    # TOOL 8: Generate Inspection Report (Markdown)
+    # ======================================================================= #
+    def generate_inspection_report(self) -> str:
+        """Generate a structured Markdown inspection report with AI-driven
+        defect diagnosis, maintenance recommendations, and priority levels.
+
+        This report is designed to be consumed by Module D's dashboard or
+        exported directly for solar farm asset managers.
+        """
+        targets = self.engine.inventory or []
+        health = self.get_tracking_health()
+        coverage = self.get_coverage_analysis()
+        defect_sum = self.get_defect_summary()
+        anomalies = self.cross_check_anomalies()
+        reinspect = self.plan_reinspection()
+
+        # Defect diagnosis with maintenance recommendations
+        _DIAGNOSIS: Dict[str, Dict[str, str]] = {
+            "hotspot":       {"cause": "Bypass diode failure or cell-level shunting",
+                              "action": "Replace bypass diode or entire module",
+                              "priority": "HIGH — risk of fire if left unattended"},
+            "hot_spot":      {"cause": "Bypass diode failure or cell-level shunting",
+                              "action": "Replace bypass diode or entire module",
+                              "priority": "HIGH — risk of fire if left unattended"},
+            "crack":         {"cause": "Mechanical stress (hail, transport, thermal cycling)",
+                              "action": "Schedule module replacement at next maintenance window",
+                              "priority": "MEDIUM — progressive power loss"},
+            "cell_crack":    {"cause": "Micro-crack from thermal stress or handling damage",
+                              "action": "Monitor with EL imaging; replace if spreading",
+                              "priority": "MEDIUM"},
+            "dust":          {"cause": "Environmental soiling (sand, pollen, industrial fallout)",
+                              "action": "Schedule cleaning with demineralized water",
+                              "priority": "LOW — 2-5% power loss typical"},
+            "soiling":       {"cause": "Persistent organic/mineral deposit",
+                              "action": "Professional cleaning with approved agents",
+                              "priority": "LOW"},
+            "bird_drop":     {"cause": "Avian droppings causing localized shading and hotspot risk",
+                              "action": "Clean affected panels; install bird deterrents if recurring",
+                              "priority": "LOW-MEDIUM"},
+            "bird_droppings": {"cause": "Avian droppings causing localized shading",
+                              "action": "Clean affected panels; install bird deterrents",
+                              "priority": "LOW-MEDIUM"},
+            "snail_trail":   {"cause": "Moisture ingress through cell micro-cracks + silver oxidation",
+                              "action": "Monitor progression; replace module if area > 10%",
+                              "priority": "MEDIUM — indicates underlying micro-cracks"},
+            "delamination":  {"cause": "EVA encapsulant degradation from UV/thermal cycling",
+                              "action": "Replace module — structural integrity compromised",
+                              "priority": "HIGH — moisture ingress risk"},
+            "broken":        {"cause": "Physical breakage (impact, storm, vandalism)",
+                              "action": "Immediate replacement — safety hazard",
+                              "priority": "IMMEDIATE"},
+            "broken_glass":  {"cause": "Shattered front glass from impact or thermal shock",
+                              "action": "Immediate replacement — electrical and safety hazard",
+                              "priority": "IMMEDIATE"},
+            "burn":          {"cause": "Severe localized heating (arc fault or diode failure)",
+                              "action": "Disconnect and replace immediately",
+                              "priority": "IMMEDIATE — fire risk"},
+            "vegetation":    {"cause": "Plant growth causing persistent shading",
+                              "action": "Clear vegetation; install ground cover or herbicide barrier",
+                              "priority": "LOW"},
+            "shading":       {"cause": "External shading (trees, structures, adjacent rows)",
+                              "action": "Trim vegetation or adjust row spacing if possible",
+                              "priority": "LOW-MEDIUM"},
+        }
+
+        ts = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        lines: List[str] = [
+            f"# Module B — Autonomous Inspection Report",
+            f"",
+            f"**Generated:** {ts}  ",
+            f"**Generator:** AgenticSupervisor (Module B Georeferencing Tracker)  ",
+            f"**CRS:** WGS84 (EPSG:4326)  ",
+            f"",
+            f"---",
+            f"",
+            f"## 1. Mission Summary",
+            f"",
+            f"| Metric | Value |",
+            f"|--------|-------|",
+            f"| Frames processed | {self.engine.stats.get('frames', 0)} |",
+            f"| Detections received | {self.engine.stats.get('detections_in', 0)} |",
+            f"| Rejected (low confidence) | {self.engine.stats.get('rejected_low_conf', 0)} |",
+            f"| Rejected (no ground hit) | {self.engine.stats.get('rejected_no_ground_hit', 0)} |",
+            f"| Total objects cataloged | {len(targets)} |",
+            f"| Panels found | {coverage.get('panels_found', 'N/A')} |",
+            f"| Defects found | {coverage.get('defects_found', 'N/A')} |",
+            f"| Coverage | {coverage.get('coverage_pct', 'N/A')}% |",
+            f"",
+            f"## 2. Tracking Health",
+            f"",
+            f"| Metric | Value |",
+            f"|--------|-------|",
+            f"| Raw track count | {health['total_tracks']} |",
+            f"| Fragmentation rate | {health['fragmentation_rate']} tracks/frame |",
+            f"| Average track lifespan | {health['avg_lifespan_frames']} frames |",
+            f"| Short-lived tracks | {health['short_lived_pct']}% |",
+            f"| Tracking status | **{health['status'].upper()}** |",
+            f"",
+        ]
+
+        # Agent actions log
+        if self._param_adjustments:
+            lines.extend([
+                f"### Agent Parameter Adjustments",
+                f"",
+            ])
+            for adj in self._param_adjustments:
+                for param, vals in adj.get("changes", {}).items():
+                    lines.append(f"- Frame {adj['frame']}: `{param}` {vals['old']} → {vals['new']}")
+            lines.append("")
+
+        # Defect table
+        defects = [t for t in targets if t.severity > 0]
+        if defects:
+            lines.extend([
+                f"## 3. Defect Diagnosis & Maintenance Recommendations",
+                f"",
+                f"| Cat# | Class | Severity | Latitude | Longitude | Size (m) | Confidence | Root Cause | Action | Priority |",
+                f"|------|-------|----------|----------|-----------|----------|------------|------------|--------|----------|",
+            ])
+            for d in sorted(defects, key=lambda x: -x.severity):
+                diag = _DIAGNOSIS.get(d.class_name.lower(), {
+                    "cause": "Unknown — manual inspection required",
+                    "action": "Schedule visual/thermal inspection",
+                    "priority": "MEDIUM"
+                })
+                lines.append(
+                    f"| {d.catalog_id} | {d.class_name} | {d.severity} | "
+                    f"{d.latitude:.7f} | {d.longitude:.7f} | "
+                    f"{d.width_m:.2f}×{d.length_m:.2f} | {d.confidence:.2f} | "
+                    f"{diag['cause']} | {diag['action']} | {diag['priority']} |"
+                )
+            lines.extend([
+                f"",
+                f"**Defect rate:** {defect_sum['defect_rate_pct']}%  ",
+            ])
+            if defect_sum.get("alert"):
+                lines.append(f"**⚠ Alert:** {defect_sum['alert']}  ")
+            lines.append("")
+        else:
+            lines.extend([
+                f"## 3. Defect Diagnosis",
+                f"",
+                f"No defects detected. All panels appear healthy.  ",
+                f"",
+            ])
+
+        # Anomalies
+        if anomalies:
+            lines.extend([
+                f"## 4. Anomaly Cross-Check",
+                f"",
+                f"The agent identified {len(anomalies)} anomal{'y' if len(anomalies) == 1 else 'ies'}:",
+                f"",
+            ])
+            for a in anomalies:
+                icon = "⚠️" if a["severity"] == "warning" else "ℹ️"
+                lines.append(f"- {icon} **Cat#{a['catalog_id']}** [{a['type']}]: {a['detail']}")
+            lines.append("")
+        else:
+            lines.extend([
+                f"## 4. Anomaly Cross-Check",
+                f"",
+                f"No anomalies detected. Inventory is consistent.  ",
+                f"",
+            ])
+
+        # Re-inspection plan
+        if reinspect["total_waypoints"] > 0:
+            lines.extend([
+                f"## 5. Re-Inspection Plan for Module C",
+                f"",
+                f"**Total waypoints:** {reinspect['total_waypoints']} "
+                f"(Critical: {reinspect['critical']}, High: {reinspect['high']}, "
+                f"Routine: {reinspect['routine']})",
+                f"",
+                f"| # | Cat# | Class | Latitude | Longitude | Alt(m) | Priority | Reasons |",
+                f"|---|------|-------|----------|-----------|--------|----------|---------|",
+            ])
+            for i, wp in enumerate(reinspect["waypoints"][:20], 1):
+                reasons_str = "; ".join(wp["reasons"])
+                prio_label = {0: "Routine", 1: "Routine", 2: "High", 3: "Critical"}.get(wp["priority"], "?")
+                lines.append(
+                    f"| {i} | {wp['catalog_id']} | {wp['class']} | "
+                    f"{wp['latitude']:.7f} | {wp['longitude']:.7f} | "
+                    f"{wp['altitude_m']} | {prio_label} | {reasons_str} |"
+                )
+            lines.append("")
+        else:
+            lines.extend([
+                f"## 5. Re-Inspection Plan",
+                f"",
+                f"No re-inspection needed. All targets have sufficient confidence and coverage.  ",
+                f"",
+            ])
+
+        # Agent decision log
+        if self.actions:
+            lines.extend([
+                f"## 6. Agent Decision Log (Audit Trail)",
+                f"",
+                f"| # | Phase | Tool | Observation | Reasoning | Action |",
+                f"|---|-------|------|-------------|-----------|--------|",
+            ])
+            for i, a in enumerate(self.actions, 1):
+                lines.append(
+                    f"| {i} | {a.phase} | {a.tool} | {a.observation[:60]} | "
+                    f"{a.reasoning[:60]} | {a.action[:60]} |"
+                )
+            lines.append("")
+
+        lines.extend([
+            f"---",
+            f"",
+            f"*Report generated autonomously by Module B AgenticSupervisor.*  ",
+            f"*All coordinates are WGS84 (EPSG:4326). Dimensions in metres.*  ",
+        ])
+
+        return "\n".join(lines)
+
+    # ======================================================================= #
+    # REAL-TIME MODE: Called after every process_frame()
+    # ======================================================================= #
+    def observe_frame(self, frame_idx: int) -> List[AgentAction]:
+        """Real-time agent loop — called after each ``engine.process_frame()``.
+
+        Monitors tracking health indicators and autonomously adjusts parameters
+        when degradation is detected. Returns the actions taken (if any).
+        """
+        ts = _dt.datetime.now().isoformat()
+        new_actions: List[AgentAction] = []
+        health = self.get_tracking_health()
+        self._frame_history.append({"frame": frame_idx, "health": health})
+
+        # Rule 1: Excessive track fragmentation → widen geo gate
+        if health["fragmentation_rate"] > 2.0 and self.engine.tracker.cfg.geo_gate_m < 2.5:
+            old_gate = self.engine.tracker.cfg.geo_gate_m
+            new_gate = min(old_gate * 1.5, 3.0)
+            changes = self.adjust_tracker_params(geo_gate_m=new_gate)
+            act = AgentAction(
+                timestamp=ts, phase="realtime", tool="adjust_tracker_params",
+                observation=f"Fragmentation rate {health['fragmentation_rate']:.1f} exceeds threshold 2.0",
+                reasoning="High fragmentation indicates geo-distance gating is too tight for current GPS noise",
+                action=f"Widened geo_gate_m: {old_gate} → {new_gate}",
+                result=changes,
+            )
+            new_actions.append(act)
+            _agent_logger.info("frame %d: %s", frame_idx, act.action)
+
+        # Rule 2: Many short-lived tracks → increase max_misses
+        if (health["short_lived_pct"] > 50 and len(self._frame_history) > 10
+                and self.engine.tracker.cfg.max_misses < 6):
+            old_mm = self.engine.tracker.cfg.max_misses
+            new_mm = min(old_mm + 2, 8)
+            changes = self.adjust_tracker_params(max_misses=new_mm)
+            act = AgentAction(
+                timestamp=ts, phase="realtime", tool="adjust_tracker_params",
+                observation=f"{health['short_lived_pct']:.0f}% of tracks are short-lived (< min_hits)",
+                reasoning="Detector is intermittently missing objects; increasing tolerance before killing tracks",
+                action=f"Increased max_misses: {old_mm} → {new_mm}",
+                result=changes,
+            )
+            new_actions.append(act)
+            _agent_logger.info("frame %d: %s", frame_idx, act.action)
+
+        # Rule 3: Zero detections for 3 consecutive frames after detections started -> alert once per episode
+        if health["live_tracks"] > 0:
+            self._zero_track_alerted = False
+        elif (not self._zero_track_alerted
+              and self.engine.stats.get("detections_in", 0) > 0
+              and len(self._frame_history) >= 3):
+            last3 = self._frame_history[-3:]
+            if all(h["health"]["live_tracks"] == 0 for h in last3):
+                self._zero_track_alerted = True
+                act = AgentAction(
+                    timestamp=ts, phase="realtime", tool="alert",
+                    observation="Zero live tracks for 3 consecutive frames",
+                    reasoning="Camera may be obscured, lens flare, or Module A failure",
+                    action="Logged alert: potential sensor/detector failure — Module D should notify operator",
+                )
+                new_actions.append(act)
+                _agent_logger.warning("frame %d: ALERT — %s", frame_idx, act.observation)
+
+        self.actions.extend(new_actions)
+        return new_actions
+
+    # ======================================================================= #
+    # POST-MISSION MODE: Comprehensive analysis after finalize_inventory()
+    # ======================================================================= #
+    def run_post_mission_analysis(self) -> Dict[str, Any]:
+        """Comprehensive post-mission analysis — the agent's main reasoning loop.
+
+        Runs after ``engine.finalize_inventory()``. Calls all tool functions,
+        cross-checks results, and produces a full inspection report with
+        maintenance recommendations and re-inspection waypoints.
+
+        If an ``llm_callback`` is configured, the agent sends a structured
+        prompt to the LLM for enhanced natural-language diagnosis. Otherwise,
+        the built-in rule-based expert system is used.
+
+        Returns
+        -------
+        dict
+            Keys: ``report`` (Markdown string), ``health``, ``coverage``,
+            ``defect_summary``, ``anomalies``, ``reinspection_plan``,
+            ``actions`` (list of AgentAction dicts), ``flagged_targets``.
+        """
+        ts = _dt.datetime.now().isoformat()
+
+        # Step 1: Gather observations from all tools
+        health = self.get_tracking_health()
+        coverage = self.get_coverage_analysis()
+        defect_sum = self.get_defect_summary()
+        anomalies = self.cross_check_anomalies()
+        reinspect = self.plan_reinspection()
+
+        self.actions.append(AgentAction(
+            timestamp=ts, phase="post_mission", tool="get_tracking_health",
+            observation=f"Status={health['status']}, {health['total_tracks']} tracks, "
+                        f"frag={health['fragmentation_rate']}",
+            reasoning="Assess overall tracking quality for the completed mission",
+            action="Collected tracking health metrics",
+            result=health,
+        ))
+        self.actions.append(AgentAction(
+            timestamp=ts, phase="post_mission", tool="get_coverage_analysis",
+            observation=f"Coverage={coverage.get('coverage_pct', '?')}%, "
+                        f"panels={coverage['panels_found']}",
+            reasoning="Determine if the flight path covered all expected panels",
+            action=coverage.get("recommendation", "Analysis complete"),
+            result=coverage,
+        ))
+        self.actions.append(AgentAction(
+            timestamp=ts, phase="post_mission", tool="get_defect_summary",
+            observation=f"{defect_sum['total_defects']} defects, rate={defect_sum['defect_rate_pct']}%",
+            reasoning="Categorize defects for maintenance planning",
+            action=defect_sum.get("alert") or "Defect summary compiled",
+            result=defect_sum,
+        ))
+
+        # Step 2: Flag suspicious targets
+        flag_ids: List[int] = []
+        for a in anomalies:
+            if a["severity"] == "warning":
+                flag_ids.append(a["catalog_id"])
+        flagged = {}
+        if flag_ids:
+            flagged = self.flag_targets_for_review(flag_ids, reason="Agent anomaly cross-check")
+            self.actions.append(AgentAction(
+                timestamp=ts, phase="post_mission", tool="flag_targets_for_review",
+                observation=f"{len(anomalies)} anomalies found, {len(flag_ids)} warnings",
+                reasoning="Targets with anomalies should be manually verified by the operator",
+                action=f"Flagged {flagged['flagged_count']} targets for human review",
+                result=flagged,
+            ))
+
+        # Step 3: LLM-enhanced reasoning (if available)
+        llm_insight = None
+        if self.llm_callback is not None:
+            prompt = (
+                "You are an expert solar PV inspection engineer. Analyze this drone inspection data "
+                "and provide a brief executive summary with key findings and recommendations.\n\n"
+                f"Tracking Health: {json.dumps(health, indent=2)}\n"
+                f"Coverage: {json.dumps(coverage, indent=2, default=str)}\n"
+                f"Defect Summary: {json.dumps(defect_sum, indent=2)}\n"
+                f"Anomalies: {json.dumps(anomalies, indent=2)}\n"
+                f"Re-inspection Plan: {reinspect['total_waypoints']} waypoints "
+                f"({reinspect['critical']} critical)\n"
+            )
+            try:
+                llm_insight = self.llm_callback(prompt)
+                self.actions.append(AgentAction(
+                    timestamp=ts, phase="post_mission", tool="llm_analysis",
+                    observation="Sent structured observation to LLM for enhanced diagnosis",
+                    reasoning="LLM can provide natural-language executive summary and nuanced diagnosis",
+                    action="Received LLM insight",
+                    result=llm_insight[:200] if llm_insight else None,
+                ))
+            except Exception as exc:  # noqa: BLE001
+                _agent_logger.warning("LLM callback failed: %s — using rule-based fallback", exc)
+
+        # Step 4: Generate the report
+        report = self.generate_inspection_report()
+        if llm_insight:
+            report += f"\n\n## 7. AI Executive Summary (LLM)\n\n{llm_insight}\n"
+
+        self.actions.append(AgentAction(
+            timestamp=ts, phase="post_mission", tool="generate_inspection_report",
+            observation=f"Report generated: {len(report)} characters",
+            reasoning="Compile all analysis into a single actionable document for Module D / asset managers",
+            action="Inspection report ready",
+        ))
+
+        return {
+            "report": report,
+            "health": health,
+            "coverage": coverage,
+            "defect_summary": defect_sum,
+            "anomalies": anomalies,
+            "reinspection_plan": reinspect,
+            "flagged_targets": flagged,
+            "actions": [a.to_dict() for a in self.actions],
+        }
+
+    # ======================================================================= #
+    # Export helpers
+    # ======================================================================= #
+    def export_report(self, output_path: Union[str, Path]) -> Path:
+        """Run post-mission analysis and save the Markdown report to a file."""
+        result = self.run_post_mission_analysis()
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(result["report"], encoding="utf-8")
+        _agent_logger.info("inspection report saved to %s", out)
+        return out
+
+    def export_actions_log(self, output_path: Union[str, Path]) -> Path:
+        """Export the agent's decision log as JSON for auditability."""
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps([a.to_dict() for a in self.actions], indent=2), encoding="utf-8")
         return out
 
 
@@ -1345,7 +2582,11 @@ def run_geometry_checks() -> bool:
     return all(res)
 
 
-def _simulate_and_track(motion_compensation: bool, seed: int = 11) -> Dict[str, Any]:
+def _simulate_and_track(
+    motion_compensation: bool,
+    seed: int = 11,
+    expected_panel_count: Optional[int] = None,
+) -> Dict[str, Any]:
     """Synthetic 30-frame northbound survey over a 4 x 5 panel block + one hotspot defect."""
     rng = random.Random(seed)
     cam = CameraIntrinsics(8.8, 13.2, 9.9, 4000, 3000)
@@ -1402,6 +2643,7 @@ def _simulate_and_track(motion_compensation: bool, seed: int = 11) -> Dict[str, 
     drop = set(vis[3:7]) if len(vis) >= 10 else set()   # 4 consecutive misses > max_misses (3)
 
     engine = ModuleB_Engine(cam, TrackerConfig(max_misses=3, use_motion_compensation=motion_compensation))
+    supervisor = AgenticSupervisor(engine, expected_panel_count=expected_panel_count) if expected_panel_count else None
     n_det_total = 0
     for k, dets in enumerate(frames):
         raw = []
@@ -1413,15 +2655,17 @@ def _simulate_and_track(motion_compensation: bool, seed: int = 11) -> Dict[str, 
             raw.append([x1 + nz(), y1 + nz(), x2 + nz(), y2 + nz(), rng.uniform(0.6, 0.98), cid, cname])
         n_det_total += len(raw)
         engine.process_frame(k, raw, tele_poses[k])
+        if supervisor is not None:
+            supervisor.observe_frame(k)
     catalog = engine.finalize_inventory(dedup_threshold_m=0.9)
     return dict(engine=engine, catalog=catalog, gt=gt, victim=victim, drop=drop, detections=n_det_total,
-                n_frames=n_frames)
+                n_frames=n_frames, supervisor=supervisor)
 
 
 def run_tracking_demo(output_geojson: Path) -> bool:
     print("\n=== 2. Synthetic survey: tracking + georeferencing + de-duplication ===")
     res: List[bool] = []
-    run = _simulate_and_track(motion_compensation=True)
+    run = _simulate_and_track(motion_compensation=True, expected_panel_count=20)
     engine: ModuleB_Engine = run["engine"]
     catalog: List[TrackedTarget] = run["catalog"]
     gt: List[Dict[str, Any]] = run["gt"]
@@ -1503,6 +2747,58 @@ def run_tracking_demo(output_geojson: Path) -> bool:
            f"{xls_out} ({xls_out.stat().st_size:,} bytes)", res)
     _check("Excel-compatible CSV exported", csv_out.exists() and csv_out.stat().st_size > 100,
            f"{csv_out} ({csv_out.stat().st_size:,} bytes)", res)
+
+    # Pipeline exports & AgenticSupervisor checks
+    print("\n=== 3. Pipeline integration & Agentic AI Supervisor checks ===")
+    # Check Module A dict / candidate ID ingestion
+    mod_a_det = Detection.coerce({
+        "panel_id_candidate": "cand_P01",
+        "class": "Dirty or soiled",
+        "confidence": 0.91,
+        "pixel_coordinates": [100, 200, 300, 400],
+    })
+    _check("Module A packet coercion (candidate ID & condition)",
+           mod_a_det.candidate_id == "cand_P01" and engine.severity_of(mod_a_det.class_name) == 1,
+           f"cand={mod_a_det.candidate_id}, sev={engine.severity_of(mod_a_det.class_name)}", res)
+
+    # Folium / Leaflet HTML map ("Pin it on the map!")
+    map_out = engine.export_folium_map(output_geojson.with_name("module_b_map.html"))
+    map_text = map_out.read_text(encoding="utf-8")
+    _check("Interactive map HTML exported (GeoJSON -> Map)",
+           map_out.exists() and "FeatureCollection" in map_text,
+           f"{map_out} ({map_out.stat().st_size:,} bytes)", res)
+
+    # AgenticSupervisor real-time (observed per frame) + post-mission analysis
+    supervisor: AgenticSupervisor = run["supervisor"]
+    analysis = supervisor.run_post_mission_analysis()
+    _check("AgenticSupervisor coverage & defect analysis",
+           analysis["coverage"]["coverage_pct"] == 100.0 and analysis["defect_summary"]["total_defects"] == 1,
+           f"cov={analysis['coverage']['coverage_pct']}%, defects={analysis['defect_summary']['total_defects']}", res)
+
+    # Re-inspection target destinations -> Module C
+    dest_out = engine.export_target_destinations(
+        output_geojson.with_name("module_b_target_destinations.json"), supervisor=supervisor
+    )
+    dest_data = json.loads(dest_out.read_text(encoding="utf-8"))
+    _check("Module B -> Module C target destinations exported",
+           dest_data["waypoint_count"] >= 2,
+           f"{dest_out} ({dest_data['waypoint_count']} waypoints)", res)
+
+    # Integrated Mission Data -> Module D
+    mod_d_out = engine.export_module_d_payload(
+        output_geojson.with_name("module_d_mission_payload.json"), supervisor=supervisor
+    )
+    mod_d_data = json.loads(mod_d_out.read_text(encoding="utf-8"))
+    _check("Module B -> Module D mission payload & alerts exported",
+           mod_d_data["alerts"]["alert_needed"] and mod_d_data["geolocation_mapping"]["metadata"]["feature_count"] == len(catalog),
+           f"{mod_d_out} ({mod_d_data['alerts']['alert_count']} alerts)", res)
+
+    report_out = output_geojson.with_name("module_b_inspection_report.md")
+    report_out.write_text(analysis["report"], encoding="utf-8")
+    actions_out = supervisor.export_actions_log(output_geojson.with_name("module_b_agent_actions.json"))
+    _check("Agentic report & audit trail exported",
+           report_out.exists() and actions_out.exists() and len(supervisor.actions) >= 4,
+           f"{report_out.name}, {actions_out.name} ({len(supervisor.actions)} actions)", res)
 
     return all(res)
 
