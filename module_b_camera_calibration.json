@@ -1,0 +1,9 @@
+{
+  "focal_length_mm": 8.8,
+  "sensor_width_mm": 13.2,
+  "sensor_height_mm": 9.9,
+  "image_w": 4000,
+  "image_h": 3000,
+  "cx": 2000.0,
+  "cy": 1500.0
+}
