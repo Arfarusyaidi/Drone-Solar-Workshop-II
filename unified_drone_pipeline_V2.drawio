@@ -1,0 +1,89 @@
+<mxfile host="Electron" agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) draw.io/25.0.2 Chrome/128.0.6613.186 Electron/32.2.5 Safari/537.36" version="25.0.2">
+  <diagram id="updated-pipeline" name="Updated Unified Pipeline">
+    <mxGraphModel dx="1235" dy="787" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1920" pageHeight="1200" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" value="UNIFIED AUTONOMOUS DRONE SOLAR-FARM INSPECTION PIPELINE" style="text;html=1;align=center;verticalAlign=middle;fontSize=23;fontStyle=1;fontColor=#0f172a;" parent="1" vertex="1">
+          <mxGeometry x="100" y="20" width="1400" height="45" as="geometry" />
+        </mxCell>
+        <mxCell id="subtitle" value="Updated architecture • clear module ownership • JSON-based edge processing" style="text;html=1;align=center;verticalAlign=middle;fontSize=12;fontColor=#475569;" parent="1" vertex="1">
+          <mxGeometry x="100" y="65" width="1400" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="mission" value="&lt;b&gt;USER MISSION INPUT&lt;/b&gt;&lt;br&gt;mission_target.json&lt;br&gt;WGS84 target / AOI polygon • area • heading&lt;br&gt;camera intrinsics • altitude/GSD • overlap" style="shape=parallelogram;perimeter=parallelogramPerimeter;whiteSpace=wrap;html=1;fillColor=#f1f5f9;strokeColor=#64748b;fontSize=12;fontColor=#0f172a;align=center;verticalAlign=middle;" parent="1" vertex="1">
+          <mxGeometry x="50" y="145" width="250" height="115" as="geometry" />
+        </mxCell>
+        <mxCell id="bprep" value="&lt;b&gt;MODULE B — MISSION GEO-SPATIAL PREPARATION&lt;/b&gt;&lt;br&gt;&lt;br&gt;• Validate target and AOI&lt;br&gt;• Generate AOI polygon + bounds&lt;br&gt;• Calculate camera footprint and GSD&lt;br&gt;• Calculate overlap, line spacing and trigger spacing&lt;br&gt;• Export mission constraints&lt;br&gt;&lt;br&gt;&lt;b&gt;Output:&lt;/b&gt; module_b_mission_constraints.json" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dbeafe;strokeColor=#2563eb;strokeWidth=2;fontColor=#1e3a8a;fontSize=13;align=left;verticalAlign=middle;spacing=10;" parent="1" vertex="1">
+          <mxGeometry x="690" y="107.5" width="390" height="190" as="geometry" />
+        </mxCell>
+        <mxCell id="c" value="&lt;b&gt;MODULE C — AUTOMATED DRONE CONTROLLER&lt;/b&gt;&lt;br&gt;&lt;br&gt;• Consume AOI and survey constraints&lt;br&gt;• Plan actual grid / pixel flight pathway&lt;br&gt;• Execute flight and control gimbal&lt;br&gt;• Capture images and timestamped telemetry&lt;br&gt;• Send images to Module A&lt;br&gt;&lt;br&gt;&lt;b&gt;Owns:&lt;/b&gt; route execution and flight control" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fef3c7;strokeColor=#d97706;strokeWidth=2;fontColor=#78350f;fontSize=13;align=left;verticalAlign=middle;spacing=10;" parent="1" vertex="1">
+          <mxGeometry x="1210" y="100" width="370" height="205" as="geometry" />
+        </mxCell>
+        <mxCell id="a" value="&lt;b&gt;MODULE A — IMAGE DETECTION &amp; CONDITION ANALYSIS&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;b&gt;Stage 1: Scene pre-classification&lt;/b&gt;&lt;br&gt;solar_grid / partial_solar / non_solar&lt;br&gt;&lt;br&gt;&lt;b&gt;Stage 2: Detection&lt;/b&gt;&lt;br&gt;Panel and defect bounding boxes&lt;br&gt;Confidence • class • condition&lt;br&gt;&lt;br&gt;Emit processed-frame status, including valid no-detection frames.&lt;br&gt;&lt;br&gt;&lt;b&gt;Output:&lt;/b&gt; module_a_packet.json" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dcfce7;strokeColor=#16a34a;strokeWidth=2;fontColor=#14532d;fontSize=13;align=left;verticalAlign=middle;spacing=10;" parent="1" vertex="1">
+          <mxGeometry x="1420" y="440" width="370" height="245" as="geometry" />
+        </mxCell>
+        <mxCell id="constraints" value="&lt;b&gt;MISSION CONSTRAINTS&lt;/b&gt;&lt;br&gt;AOI polygon / bounds&lt;br&gt;GSD / footprint&lt;br&gt;Survey spacing / camera settings" style="shape=parallelogram;perimeter=parallelogramPerimeter;whiteSpace=wrap;html=1;fillColor=#f1f5f9;strokeColor=#64748b;fontSize=12;fontColor=#0f172a;align=center;verticalAlign=middle;" parent="1" vertex="1">
+          <mxGeometry x="345" y="335" width="310" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="packet" value="&lt;b&gt;DETECTION PACKET&lt;/b&gt;&lt;br&gt;Frame + classification + detections + capture-time DronePose" style="shape=parallelogram;perimeter=parallelogramPerimeter;whiteSpace=wrap;html=1;fillColor=#f1f5f9;strokeColor=#64748b;fontSize=12;fontColor=#0f172a;align=center;verticalAlign=middle;" parent="1" vertex="1">
+          <mxGeometry x="960" y="500" width="300" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="bmain" value="&lt;b&gt;MODULE B — EDGE GEOREFERENCING, TRACKING &amp; SPATIAL INTELLIGENCE&lt;/b&gt;&lt;br&gt;&lt;br&gt;&lt;b&gt;1. Packet validation &amp; fast gates&lt;/b&gt;&lt;br&gt;Classification • telemetry • timestamp • AOI/footprint&lt;br&gt;Reject non-solar / low-confidence / invalid frames cheaply&lt;br&gt;&lt;br&gt;&lt;b&gt;2. Object tracking &amp; association&lt;/b&gt;&lt;br&gt;Stable track IDs • motion compensation • lifecycle&lt;br&gt;&lt;br&gt;&lt;b&gt;3. Direct georeferencing&lt;/b&gt;&lt;br&gt;Pixel → camera ray → body → NED → WGS84&lt;br&gt;Centre GPS • four corners • dimensions • uncertainty&lt;br&gt;&lt;br&gt;&lt;b&gt;4. Three built-in pure-Python Edge-AI capabilities&lt;/b&gt;&lt;br&gt;AI-1 Temporal evidence verification&lt;br&gt;AI-2 Constant-velocity Kalman smoothing&lt;br&gt;AI-3 RANSAC / DBSCAN-style solar-grid analysis&lt;br&gt;&lt;br&gt;&lt;b&gt;5. Spatial deduplication &amp; inventory&lt;/b&gt;&lt;br&gt;Cross-pass merging • defect mapping • missing-panel candidates&lt;br&gt;&lt;br&gt;&lt;b&gt;6. Geospatial outputs&lt;/b&gt;&lt;br&gt;RFC 7946 GeoJSON • JSON state • optional JSONL" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dbeafe;strokeColor=#2563eb;strokeWidth=2;fontColor=#1e3a8a;fontSize=13;align=left;verticalAlign=middle;spacing=10;" parent="1" vertex="1">
+          <mxGeometry x="420" y="420" width="390" height="410" as="geometry" />
+        </mxCell>
+        <mxCell id="outputs" value="&lt;b&gt;MODULE B OUTPUT FILES&lt;/b&gt;&lt;br&gt;module_b_inventory.geojson&lt;br&gt;module_b_geo_state.json&lt;br&gt;module_b_events.jsonl (optional)" style="shape=parallelogram;perimeter=parallelogramPerimeter;whiteSpace=wrap;html=1;fillColor=#f1f5f9;strokeColor=#64748b;fontSize=12;fontColor=#0f172a;align=center;verticalAlign=middle;" parent="1" vertex="1">
+          <mxGeometry x="430" y="925" width="370" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="d" value="&lt;b&gt;MODULE D — MISSION DATA INTEGRATION &amp; DASHBOARD&lt;/b&gt;&lt;br&gt;&lt;br&gt;Integrates:&lt;br&gt;• Module C: flight status, battery, GPS and mission progress&lt;br&gt;• Module A: detections and panel-condition results&lt;br&gt;• Module B: geospatial inventory, defects, coverage and anomalies&lt;br&gt;&lt;br&gt;Provides:&lt;br&gt;• Live mission monitoring&lt;br&gt;• Inspection coverage and progress&lt;br&gt;• Panel/defect map visualization&lt;br&gt;• Alerts, reports and mission summary&lt;br&gt;&lt;br&gt;&lt;b&gt;Visualization:&lt;/b&gt; Folium / web map / dashboard (outside Module B)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f3e8ff;strokeColor=#9333ea;strokeWidth=2;fontColor=#581c87;fontSize=13;align=left;verticalAlign=middle;spacing=10;" parent="1" vertex="1">
+          <mxGeometry x="1070" y="857.5" width="440" height="225" as="geometry" />
+        </mxCell>
+        <mxCell id="rules" value="&lt;b&gt;IMPORTANT ENGINEERING RULES&lt;/b&gt;&lt;br&gt;• Module B owns geospatial calculations and map data; Module D visualizes them.&lt;br&gt;• Module C owns actual flight-path planning and execution; Module B supplies constraints only.&lt;br&gt;• A valid processed frame with zero detections differs from an unprocessed frame.&lt;br&gt;• Mark a track missed only when its predicted location was inside a valid observable camera footprint.&lt;br&gt;• Missing-panel candidates require sufficient observed coverage; inferred absences are not confirmed defects.&lt;br&gt;• Standard-library Python only; bounded memory; no cloud or third-party geospatial/AI dependencies." style="shape=note;whiteSpace=wrap;html=1;fillColor=#fff7ed;strokeColor=#ea580c;fontSize=12;fontColor=#7c2d12;align=left;verticalAlign=middle;spacing=8;" parent="1" vertex="1">
+          <mxGeometry x="40" y="837.5" width="250" height="245" as="geometry" />
+        </mxCell>
+        <mxCell id="legend" value="&lt;b&gt;MODULE OWNERSHIP&lt;/b&gt;&lt;br&gt;&lt;font color=&#39;#2563eb&#39;&gt;Blue&lt;/font&gt; — Module B / geospatial intelligence&lt;br&gt;&lt;font color=&#39;#d97706&#39;&gt;Amber&lt;/font&gt; — Module C / flight control&lt;br&gt;&lt;font color=&#39;#16a34a&#39;&gt;Green&lt;/font&gt; — Module A / vision AI&lt;br&gt;&lt;font color=&#39;#9333ea&#39;&gt;Purple&lt;/font&gt; — Module D / integration" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#cbd5e1;fontSize=12;fontColor=#334155;align=left;verticalAlign=middle;spacing=10;" parent="1" vertex="1">
+          <mxGeometry x="1610" y="40" width="270" height="145" as="geometry" />
+        </mxCell>
+        <mxCell id="e1" value="Mission target" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeColor=#64748b;strokeWidth=2;" parent="1" source="mission" target="bprep" edge="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e2" value="AOI + survey calculations" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeColor=#64748b;strokeWidth=2;exitX=0.25;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" parent="1" source="bprep" target="constraints" edge="1">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="787" y="310" />
+              <mxPoint x="500" y="310" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e3" value="Constraints for route planning" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeColor=#64748b;strokeWidth=2;" parent="1" source="constraints" target="c" edge="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e4" value="Captured images + timestamps" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeColor=#d97706;strokeWidth=2;" parent="1" source="c" target="a" edge="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e5" value="Detection JSON + telemetry" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeColor=#16a34a;strokeWidth=2;" parent="1" source="a" target="packet" edge="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e6" value="Ingest packet" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeColor=#16a34a;strokeWidth=2;" parent="1" source="packet" target="bmain" edge="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e7" value="Inventory + state" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeColor=#64748b;strokeWidth=2;" parent="1" source="bmain" target="outputs" edge="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e8" value="GeoJSON + JSON state" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeColor=#64748b;strokeWidth=2;" parent="1" source="outputs" target="d" edge="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e9" value="Flight telemetry + status" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeColor=#d97706;strokeWidth=2;" parent="1" source="c" target="d" edge="1">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1840" y="228" />
+              <mxPoint x="1840" y="903" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e10" value="Detection + condition results" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeColor=#16a34a;strokeWidth=2;" parent="1" source="a" target="d" edge="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
