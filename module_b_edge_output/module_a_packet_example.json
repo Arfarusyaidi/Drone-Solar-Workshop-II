@@ -1,0 +1,53 @@
+{
+  "schema_version": "1.0",
+  "mission_id": "SOLAR_001",
+  "frame_id": 125,
+  "timestamp": 1790000000.25,
+  "image": {
+    "width": 4000,
+    "height": 3000
+  },
+  "frame_status": {
+    "processed": true,
+    "panel_detected": true
+  },
+  "classification": {
+    "method": "yolo_cls",
+    "scene_class": "solar_grid",
+    "is_solar_pattern": true,
+    "scene_confidence": 0.94,
+    "active_tiles": null
+  },
+  "drone_pose": {
+    "latitude": 2.20001,
+    "longitude": 102.25001,
+    "altitude_m": 30.0,
+    "yaw": 90.0,
+    "pitch": 0.0,
+    "roll": 0.0,
+    "gimbal_yaw": 0.0,
+    "gimbal_pitch": -90.0,
+    "gimbal_roll": 0.0,
+    "timestamp": 1790000000.25
+  },
+  "detections": [
+    [
+      100,
+      200,
+      300,
+      400,
+      0.95,
+      0,
+      "solar_panel"
+    ],
+    [
+      350,
+      220,
+      410,
+      280,
+      0.87,
+      3,
+      "hotspot"
+    ]
+  ]
+}

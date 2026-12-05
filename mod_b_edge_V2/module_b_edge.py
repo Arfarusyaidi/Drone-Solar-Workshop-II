@@ -789,6 +789,41 @@ def altitude_for_target_pixels(camera: CameraIntrinsics, target_size_m: float, m
     return altitude_for_gsd(camera, 100.0 * _pos("target_size_m", target_size_m) / _pos("min_pixels", min_pixels))
 
 
+def check_survey_plan(camera: CameraIntrinsics, *, altitude_m: float, line_spacing_m: float, speed_mps: float,
+                      fps: float, target_size_m: float = 0.15, min_pixels_on_target: float = 20.0,
+                      exposure_s: Optional[float] = None, max_blur_px: float = 0.5, min_side_overlap: float = 0.20,
+                      tracker_min_hits: int = 2, image_x_across_track: bool = True) -> Dict[str, Any]:
+    """Survey-plan validation: will imagery taken with this plan be usable by Module A and Module B?
+    Module C passes its own plan (plain numbers); the answer is {"ok", "metrics", "warnings"}.
+    Raises ValueError for non-positive inputs."""
+    alt, spacing = _pos("altitude_m", altitude_m), _pos("line_spacing_m", line_spacing_m)
+    speed, rate = _pos("speed_mps", speed_mps), _pos("fps", fps)
+    across, along = ground_footprint_m(camera, alt, image_x_across_track=image_x_across_track)
+    gsd = max(camera.gsd_nadir_xy(alt))
+    px_target = target_size_m / gsd
+    side = 1.0 - spacing / across
+    frame_spacing = speed / rate
+    frames_seen = along / frame_spacing
+    blur = speed * exposure_s / gsd if exposure_s else None
+    need = 2 * max(1, int(tracker_min_hits))
+    warns: List[str] = []
+    if px_target < min_pixels_on_target:
+        warns.append(f"Too high: a {target_size_m} m target spans only {px_target:.1f} px (need {min_pixels_on_target:g}); "
+                     f"fly at or below {altitude_for_target_pixels(camera, target_size_m, min_pixels_on_target):.1f} m.")
+    if side < min_side_overlap:
+        warns.append(f"Side overlap {side:.2f} is below {min_side_overlap:.2f}: gaps between passes are likely "
+                     f"(maximum line spacing {across * (1 - min_side_overlap):.1f} m).")
+    if frames_seen < need:
+        warns.append(f"Each object stays in view for only {frames_seen:.1f} frames; tracking needs at least {need}. "
+                     f"Fly slower than {along / need * rate:.1f} m/s or raise the frame rate.")
+    if blur is not None and blur > max_blur_px:
+        warns.append(f"Motion blur {blur:.2f} px exceeds {max_blur_px} px: slow down or shorten the exposure.")
+    metrics = {"gsd_cm_px": gsd * 100.0, "pixels_on_target": px_target, "footprint_across_m": across,
+               "footprint_along_m": along, "side_overlap": side, "forward_overlap": 1.0 - frame_spacing / along,
+               "frames_per_object": frames_seen, "motion_blur_px": blur}
+    return {"ok": not warns, "metrics": metrics, "warnings": warns}
+
+
 # =========================================================================== #
 # MISSION CONFIGURATION, AOI AND CONSTRAINTS
 # =========================================================================== #
@@ -2787,7 +2822,7 @@ class ModuleBEdge:
 
     def geo_state(self) -> Dict[str, Any]:
         items = self._items()
-        grid = self.grid_result if self.grid_result is not None else self.analyze_solar_grid()
+        grid = self.grid_result if (self.grid_result is not None and self._grid_frames == self.stats["frames_processed"]) else self.analyze_solar_grid()
         by_state: Dict[str, int] = {}
         for i in items:
             by_state[i.vstate] = by_state.get(i.vstate, 0) + 1
@@ -3298,6 +3333,18 @@ def run_selftests(out_dir: Optional[Path] = None) -> Tester:
        f"line {sv['line_spacing_m']:.2f} m, trigger {sv['trigger_spacing_m']:.2f} m, {sv['estimate']['flight_lines']} lines; "
        f"warnings: {[w['code'] for w in c['validation']['warnings']]}")
 
+    bad_plan = check_survey_plan(cam2, altitude_m=100, line_spacing_m=95, speed_mps=15, fps=0.5, exposure_s=1 / 500)
+    good_plan = check_survey_plan(cam2, altitude_m=25, line_spacing_m=17.5, speed_mps=2, fps=5, exposure_s=1 / 1000)
+    raised = False
+    try:
+        check_survey_plan(cam2, altitude_m=-5, line_spacing_m=1, speed_mps=1, fps=1)
+    except ValueError:
+        raised = True
+    ck("5b survey-plan validation: coarse GSD, gaps, too few frames and blur are all reported; a sound plan passes; bad input raises",
+       not bad_plan["ok"] and len(bad_plan["warnings"]) == 4 and good_plan["ok"] and raised,
+       f"{len(bad_plan['warnings'])} warnings for the bad plan; good plan overlap {good_plan['metrics']['side_overlap']:.2f}/"
+       f"{good_plan['metrics']['forward_overlap']:.2f}")
+
     # frame / georeferencer used by the next tests
     frame = LocalFrame(2.2, 102.25)
     geo = DirectGeoreferencer(cam, frame=frame)
@@ -3536,6 +3583,7 @@ def run_selftests(out_dir: Optional[Path] = None) -> Tester:
     gr2 = eng_f.analyze_solar_grid()
     for i, v_ in enumerate(cov_backup):
         cov.data[i] = v_
+    eng_f.grid_result = None                     # the zero-coverage analysis must not stay cached
     rnd = [(rng.uniform(0, 30), rng.uniform(0, 30)) for _ in range(60)]
     unrel = analyze_grid(rnd, [], eng_f.gcfg, prior_pitch_along=1.85, prior_pitch_across=1.15, heading_deg=90.0, panel_size=(0.5, 0.5),
                          coverage=None, aoi=eng_f.aoi, frame=eng_f.frame)
@@ -3548,12 +3596,21 @@ def run_selftests(out_dir: Optional[Path] = None) -> Tester:
     print("\n--- outputs, recovery, limits ---")
     out_dir = Path(out_dir or ".")
     out_dir.mkdir(parents=True, exist_ok=True)
-    gj_path = eng_f.export_geojson(out_dir / "module_b_inventory.geojson")
-    st_path = eng_f.export_geo_state(out_dir / "module_b_geo_state.json")
+    eng_e, farm_e, pkts_e = _farm_run(extras=True)               # two passes + rejected frames; exported below and checked in E1-E3
+    for pk in pkts_e:
+        eng_e.ingest_packet(pk)
+    inv_e = eng_e.finalize_inventory()
+    gj_path = eng_e.export_geojson(out_dir / "module_b_inventory.geojson")
+    st_path = eng_e.export_geo_state(out_dir / "module_b_geo_state.json")
     gprobs = validate_geojson(gj_path)
     spath = out_dir / "module_b_geo_state.json"
     state = _strict_loads(spath.read_text(encoding="utf-8"))
     nasty = dumps_strict({"a": math.nan, "b": math.inf, "c": [1.5, -math.inf], "d": {"e": float("nan")}})
+    ck("23a state file carries what Module D needs: missing-panel candidates, gate counters, coverage, anomalies",
+       len(state["missing_panel_candidates"]) == 3 and state["gate_counters"]["skipped_horizon_gate"] == 1
+       and state["coverage"]["covered_fraction"] > 0 and state["inventory_summary"]["panels"] == 117
+       and "isolated_detections" in state["spatial_anomalies"],
+       f"{len(state['missing_panel_candidates'])} missing-panel candidates, {state['inventory_summary']['objects']} objects")
     ck("23 strict JSON: NaN / Infinity become null; every output file parses with a strict parser",
        _strict_loads(nasty) == {"a": None, "b": None, "c": [1.5, None], "d": {"e": None}} and state["module"] == "B"
        and "NaN" not in spath.read_text() and "Infinity" not in spath.read_text(), "outputs re-parsed with parse_constant=raise")
@@ -3561,7 +3618,7 @@ def run_selftests(out_dir: Optional[Path] = None) -> Tester:
     broken = json.loads(json.dumps(gj))
     broken["features"][0]["geometry"]["coordinates"][0] = broken["features"][0]["geometry"]["coordinates"][0][::-1]
     ck("24 GeoJSON validity (RFC 7946): closed CCW rings, [lon, lat], and the validator rejects a clockwise ring",
-       gprobs == [] and len(gj["features"]) == len(inv) and validate_geojson(broken) != [], f"{len(gj['features'])} features, {len(gprobs)} problems")
+       gprobs == [] and len(gj["features"]) == len(inv_e) and validate_geojson(broken) != [], f"{len(gj['features'])} features, {len(gprobs)} problems")
     # 25 checkpoint recovery
     ckpt = out_dir / "checkpoint_test.json"
     ea, farm_a, pkts_a = _farm_run(extras=True)
@@ -3617,10 +3674,67 @@ def run_selftests(out_dir: Optional[Path] = None) -> Tester:
        f"{eng_l.tracker.counters['tracks_created']} tracks created; active {len(eng_l.tracker.tracks)}/150, archive {len(eng_l.tracker.archive)}/400, "
        f"RAM {mem_mid / 1e6:.2f} -> {mem_end / 1e6:.2f} MB between frame 350 and 700")
 
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        tdp = Path(td)
+        # 27 bounded event log + reset
+        logp = tdp / "events.jsonl"
+        e9 = ModuleBEdge(EXAMPLE_MISSION, event_log_path=logp, max_event_log_bytes=3000)
+        for k in range(40):
+            e9.ingest_packet(farm0.packet(k, t0 + k, (0.5 * k, 0.0), 90.0, 30.0, exact=True))
+        e9._close_event_log()
+        rot = logp.with_name(logp.name + ".1")
+        lines = [ln for p_ in (logp, rot) if p_.exists() for ln in p_.read_text(encoding="utf-8").splitlines()]
+        parsed = [_strict_loads(ln) for ln in lines]
+        sizes = (logp.stat().st_size, rot.stat().st_size if rot.exists() else 0)
+        e9.reset_mission()
+        e9._close_event_log()
+        ck("27 event log stays bounded (rotates), every line is strict JSON; reset_mission clears state",
+           rot.exists() and sizes[0] < 3500 and sizes[1] < 3500 and len(parsed) > 20 and all("event" in p_ for p_ in parsed)
+           and e9.stats["frames_processed"] == 0 and not e9.tracker.tracks and e9.get_status()["frames_processed"] == 0,
+           f"{len(parsed)} events kept in {sizes[0]} + {sizes[1]} bytes")
+        # 28 module-level API driven from files (what another module would do)
+        mp = tdp / "mission_target.json"
+        mp.write_text(json.dumps(EXAMPLE_MISSION), encoding="utf-8")
+        mission_back = load_mission(mp)
+        cpath = export_mission_constraints(tdp / "constraints.json")
+        r1 = ingest_packet(EXAMPLE_PACKET)
+        pose2 = dict(EXAMPLE_PACKET["drone_pose"], timestamp=EXAMPLE_PACKET["timestamp"] + 1.0)
+        r2 = process_frame(126, [[100, 200, 300, 400, 0.9, 0, "solar_panel"]], pose2, timestamp=EXAMPLE_PACKET["timestamp"] + 1.0)
+        gr_ = georeference_detection([100, 200, 300, 400, 0.95, 0, "solar_panel"], EXAMPLE_PACKET["drone_pose"])
+        vt = verify_track(1)
+        ku = update_kalman_filter(1, {"latitude": 2.20017, "longitude": 102.25010, "sigma_m": 0.5, "timestamp": EXAMPLE_PACKET["timestamp"] + 2})
+        ku_bad = update_kalman_filter(1, {"north_m": "x"})
+        inv_ = finalize_inventory()
+        gpath, spath2 = export_geojson(tdp / "i.geojson"), export_geo_state(tdp / "s.json")
+        st_ = get_status()
+        save_mission(tdp / "saved.json")
+        saved_ok = json.loads((tdp / "saved.json").read_text())["mission_id"] == "SOLAR_001"
+        unknown = False
+        try:
+            verify_track(99999)
+        except KeyError:
+            unknown = True
+        reset_mission()
+        ck("28 module-level API from files: load_mission, constraints, ingest_packet, process_frame, georeference, verify, Kalman, inventory, exports, status, reset",
+           mission_back["mission_id"] == "SOLAR_001" and json.loads(cpath.read_text())["validation"]["ok"] and r1["status"] == "processed"
+           and r2["status"] == "processed" and gr_["valid"] and vt["state"] in ("tentative", "provisional", "verified") and ku["accepted"]
+           and not ku_bad["accepted"] and len(inv_) == 1 and validate_geojson(gpath) == [] and _strict_loads(spath2.read_text())["module"] == "B"
+           and st_["frames_processed"] == 2 and saved_ok and unknown and get_status()["frames_processed"] == 0,
+           f"{len(inv_)} object in the inventory (the hotspot, seen in one frame only, is treated as noise); status {st_['frames_processed']} frames")
+        # 29 command line: JSONL packets -> all outputs
+        pj = tdp / "packets.jsonl"
+        flight = SyntheticFarm(EXAMPLE_MISSION, nx=4, ny=3, hidden=(), pixel_sigma=0, pose_sigma_m=0, yaw_sigma_deg=0, drop_rate=0,
+                               false_positive_rate=0).flight(span_m=10.0, exact=True)
+        pj.write_text("\n".join(json.dumps(p_) for p_ in flight) + "\nnot json\n", encoding="utf-8")
+        outp = tdp / "cli_out"
+        rc = run_packet_file(str(mp), str(pj), str(outp), None, 0)
+        files_ok = all((outp / n_).exists() for n_ in ("module_b_inventory.geojson", "module_b_geo_state.json",
+                                                         "module_b_mission_constraints.json", "module_b_events.jsonl"))
+        ck("29 command-line run: a JSONL packet file produces the constraints, GeoJSON, state and event files (unreadable line skipped)",
+           rc == 0 and files_ok and validate_geojson(outp / "module_b_inventory.geojson") == [], f"{len(flight)} packets")
+
     print("\n--- end-to-end on the two-pass synthetic mission ---")
-    eng_e, farm_e, pkts_e = _farm_run(extras=True)
-    results = [eng_e.ingest_packet(pk) for pk in pkts_e]
-    inv_e = eng_e.finalize_inventory()
     m_ = _match(eng_e, farm_e, inv_e)
     stt = eng_e.stats
     ck("E1 georeferencing and size error against ground truth (synthetic)",
@@ -3766,6 +3880,7 @@ def run_packet_file(mission_path: str, packets_path: str, out_dir: str, checkpoi
     eng.finalize_inventory()
     eng.export_geojson(out / "module_b_inventory.geojson")
     eng.export_geo_state(out / "module_b_geo_state.json")
+    eng._close_event_log()
     print(f"processed {n} packets ({bad} unreadable lines); status: {dumps_strict(eng.get_status())}")
     return 0
 

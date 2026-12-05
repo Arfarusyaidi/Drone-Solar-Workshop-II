@@ -1,0 +1,144 @@
+{
+  "schema_version": "1.0",
+  "mission_id": "SOLAR_001",
+  "generated_by": "module_b_edge",
+  "generated_at": 1796463143.028794,
+  "coordinate_system": "WGS84 (EPSG:4326)",
+  "conventions": {
+    "heading": "degrees clockwise from true north",
+    "altitude": "metres above ground level (AGL)",
+    "length_axis": "AOI length runs along grid_heading_deg; width runs across it (to the right)",
+    "polygon_order": "counter-clockwise, vertices are [lat, lon]"
+  },
+  "target": {
+    "lat": 2.2,
+    "lon": 102.25
+  },
+  "aoi": {
+    "mode": "centre",
+    "grid_heading_deg": 90.0,
+    "target": [
+      2.2,
+      102.25
+    ],
+    "polygon_latlon": [
+      [
+        2.199547821952661,
+        102.24932576989617
+      ],
+      [
+        2.199547821952661,
+        102.25067423010383
+      ],
+      [
+        2.2004521780473394,
+        102.25067423010383
+      ],
+      [
+        2.2004521780473394,
+        102.24932576989617
+      ]
+    ],
+    "bbox": {
+      "min_lat": 2.199547821952661,
+      "min_lon": 102.24932576989617,
+      "max_lat": 2.2004521780473394,
+      "max_lon": 102.25067423010383
+    },
+    "area_m2": 15000.0,
+    "polygon_closed_geojson_lonlat": [
+      [
+        102.24932576989617,
+        2.199547821952661
+      ],
+      [
+        102.25067423010383,
+        2.199547821952661
+      ],
+      [
+        102.25067423010383,
+        2.2004521780473394
+      ],
+      [
+        102.24932576989617,
+        2.2004521780473394
+      ],
+      [
+        102.24932576989617,
+        2.199547821952661
+      ]
+    ]
+  },
+  "camera": {
+    "focal_length_mm": 10.0,
+    "sensor_width_mm": 13.2,
+    "sensor_height_mm": 8.8,
+    "image_w": 4000,
+    "image_h": 3000,
+    "cx": 2000.0,
+    "cy": 1500.0
+  },
+  "survey": {
+    "altitude_agl_m": 30.0,
+    "gsd_cm_px": 0.9900000000000001,
+    "gsd_x_cm_px": 0.9900000000000001,
+    "gsd_y_cm_px": 0.88,
+    "footprint_across_m": 39.6,
+    "footprint_along_m": 26.400000000000002,
+    "forward_overlap": 0.8,
+    "side_overlap": 0.7,
+    "line_spacing_m": 11.880000000000003,
+    "trigger_spacing_m": 5.279999999999999,
+    "max_speed_for_forward_overlap_mps": 52.8,
+    "max_speed_for_motion_blur_mps": 4.95,
+    "configured_speed_mps": 3.0,
+    "configured_fps": 10.0,
+    "actual_forward_overlap_at_configured_speed": 0.9886363636363636,
+    "motion_blur_px_at_configured_speed": 0.30303030303030304,
+    "frames_in_view_per_object": 88.00000000000001,
+    "estimate": {
+      "flight_lines": 7,
+      "distance_m": 1121.28,
+      "duration_s": 373.76,
+      "images_at_configured_fps": 3737.6,
+      "images_at_trigger_spacing": 212.36363636363637
+    }
+  },
+  "panel_visibility": {
+    "min_side_px": 101.010101010101,
+    "panel_px": [
+      101.010101010101,
+      171.7171717171717
+    ]
+  },
+  "solar_array": {
+    "panel_width_m": 1.0,
+    "panel_length_m": 1.7,
+    "panel_pitch_x_m": 1.15,
+    "panel_pitch_y_m": 1.85,
+    "panel_tilt_deg": null,
+    "mount_height_m": 0.0
+  },
+  "gates": {
+    "min_gimbal_pitch_deg": -25.0,
+    "min_scene_conf": 0.5,
+    "note": "frames with gimbal pitch above the limit (camera near the horizon) are ignored"
+  },
+  "validation": {
+    "ok": true,
+    "errors": [],
+    "warnings": [
+      {
+        "level": "warning",
+        "code": "non_square_pixels",
+        "message": "sensor size and image size imply non-square pixels (GSD 0.99 x 0.88 cm/px, 12 % apart). Check sensor_width_mm / sensor_height_mm against image_w / image_h (e.g. a 4:3 image needs a 4:3 sensor area); georeferenced sizes use the values as given."
+      }
+    ]
+  },
+  "assumptions": [
+    "nadir-looking camera for the footprint maths",
+    "flat ground (no terrain model)",
+    "image X side across the flight direction unless camera.image_x_across_track=false",
+    "route planning and flight execution belong to Module C"
+  ]
+}

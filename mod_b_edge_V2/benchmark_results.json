@@ -1,0 +1,53 @@
+{
+  "machine": {
+    "python": "3.12.3",
+    "platform": "Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39",
+    "processor": "x86_64",
+    "cpu_count": 1
+  },
+  "note": "measured on this machine with synthetic frames; not measured on drone hardware",
+  "runs": [
+    {
+      "detections_per_frame": 31.0,
+      "frames": 120,
+      "active_tracks": 31,
+      "frame_ms_mean": 1.0517383916666272,
+      "frame_ms_median": 1.0408634999947708,
+      "frame_ms_p95": 1.1614940000015395,
+      "frame_ms_max": 1.2963979999938147,
+      "max_sustained_fps": 950.8067861013988,
+      "us_per_detection": 33.92704489247185,
+      "non_solar_frame_us": 10.540039999682449,
+      "finalize_and_grid_analysis_ms": 3.463869000000841,
+      "python_heap_peak_mb": 0.266808
+    },
+    {
+      "detections_per_frame": 102.0,
+      "frames": 120,
+      "active_tracks": 102,
+      "frame_ms_mean": 4.02342447500151,
+      "frame_ms_median": 3.9115604999864217,
+      "frame_ms_p95": 4.729721000018117,
+      "frame_ms_max": 6.216407000010804,
+      "max_sustained_fps": 248.54449392880048,
+      "us_per_detection": 39.44533799021088,
+      "non_solar_frame_us": 16.140899999754765,
+      "finalize_and_grid_analysis_ms": 28.010365000000093,
+      "python_heap_peak_mb": 1.05752
+    },
+    {
+      "detections_per_frame": 194.0,
+      "frames": 120,
+      "active_tracks": 194,
+      "frame_ms_mean": 9.078705408332391,
+      "frame_ms_median": 8.808739999992099,
+      "frame_ms_p95": 11.363299000009874,
+      "frame_ms_max": 19.089500000006865,
+      "max_sustained_fps": 110.14786305128978,
+      "us_per_detection": 46.79745055841439,
+      "non_solar_frame_us": 12.142840000137767,
+      "finalize_and_grid_analysis_ms": 25.563524000006055,
+      "python_heap_peak_mb": 1.896992
+    }
+  ]
+}

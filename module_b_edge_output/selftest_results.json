@@ -1,0 +1,241 @@
+{
+  "python": "3.14.6",
+  "all_passed": true,
+  "kind": "synthetic data only; not verified on drone hardware",
+  "tests": [
+    {
+      "test": "1 camera intrinsics: fx, fy, principal point, K*K^-1 = I, invalid input rejected",
+      "passed": true,
+      "detail": "fx=3030.3 fy=3409.1",
+      "kind": "synthetic"
+    },
+    {
+      "test": "2 GSD at 30 m",
+      "passed": true,
+      "detail": "0.990 x 0.880 cm/px; altitude_for_gsd(1 cm)=30.30 m",
+      "kind": "synthetic"
+    },
+    {
+      "test": "3 ground footprint (and rotated-camera option)",
+      "passed": true,
+      "detail": "39.6 x 26.4 m at 30 m",
+      "kind": "synthetic"
+    },
+    {
+      "test": "4 AOI polygon: centre/width/length/heading, CCW, area; explicit polygon; swapped lat/lon rejected",
+      "passed": true,
+      "detail": "area 15000 m2, polygon-mode area 12302 m2",
+      "kind": "synthetic"
+    },
+    {
+      "test": "5 mission constraints: line_spacing = across*(1-side), trigger = along*(1-forward); invalid missions refused",
+      "passed": true,
+      "detail": "line 11.88 m, trigger 5.28 m, 7 lines; warnings: ['non_square_pixels']",
+      "kind": "synthetic"
+    },
+    {
+      "test": "5b survey-plan validation: coarse GSD, gaps, too few frames and blur are all reported; a sound plan passes; bad input raises",
+      "passed": true,
+      "detail": "4 warnings for the bad plan; good plan overlap 0.30/0.98",
+      "kind": "synthetic"
+    },
+    {
+      "test": "ellipsoid local frame matches known WGS84 metres-per-degree",
+      "passed": true,
+      "detail": "equator 110574.28 / 111319.49; at 2.2 deg lat 110575.9 m/deg lat (sphere would give 111194.9)",
+      "kind": "synthetic"
+    },
+    {
+      "test": "6 pixel -> ground -> WGS84 (nadir, off-centre pixel) against closed form",
+      "passed": true,
+      "detail": "east 9.900 m (expected 9.900), north -4.400 m (expected -4.400)",
+      "kind": "synthetic"
+    },
+    {
+      "test": "7 four-corner georeferencing: 200 x 200 px at 30 m -> 1.98 x 1.76 m, rectangle corners",
+      "passed": true,
+      "detail": "1.980 x 1.760 m",
+      "kind": "synthetic"
+    },
+    {
+      "test": "8 camera / body / NED transformations: pitch, yaw, roll signs and pixel <-> GPS round trip",
+      "passed": true,
+      "detail": "6/6 sub-checks",
+      "kind": "synthetic"
+    },
+    {
+      "test": "9 relative vs absolute gimbal yaw",
+      "passed": true,
+      "detail": "relative(90+0) = absolute(90) -> east 30.0 m; relative gimbal yaw 90 on drone yaw 90 -> heading 180 = south (-30.0 m north)",
+      "kind": "synthetic"
+    },
+    {
+      "test": "10 AOI geofence: inside accepted; outside the border but footprint overlaps accepted; far away rejected",
+      "passed": true,
+      "detail": "drone 90 m east of centre (AOI edge at 75 m) accepted; at 105 m rejected",
+      "kind": "synthetic"
+    },
+    {
+      "test": "11 horizon gate: gimbal pitch above -25 deg rejected, -25 accepted",
+      "passed": true,
+      "detail": "",
+      "kind": "synthetic"
+    },
+    {
+      "test": "12 classification rejection: non_solar, low scene confidence, not-a-solar-pattern",
+      "passed": true,
+      "detail": "2",
+      "kind": "synthetic"
+    },
+    {
+      "test": "13 non-solar fast path: no rotation matrix, no georeferencing ray, no association, tracks untouched",
+      "passed": true,
+      "detail": "rotation_builds=0 assoc_calls=0",
+      "kind": "synthetic"
+    },
+    {
+      "test": "14 valid frame with no detections is processed (observable tracks missed); unprocessed frame is not",
+      "passed": true,
+      "detail": "12 tracks missed on the empty frame, 0 on the unprocessed one",
+      "kind": "synthetic"
+    },
+    {
+      "test": "15 track IDs stay stable while the drone moves: one ID per physical panel, no duplicates",
+      "passed": true,
+      "detail": "12 tracks for 12 panels over 12 frames",
+      "kind": "synthetic"
+    },
+    {
+      "test": "16 missed-track handling: no misses from rejected frames or when out of view; expiry after max_misses observable misses",
+      "passed": true,
+      "detail": "12 tracks archived after 4 observable misses",
+      "kind": "synthetic"
+    },
+    {
+      "test": "17 temporal verification: correlated frames count once; independent views upgrade the state; flicker and class conflicts do not",
+      "passed": true,
+      "detail": "6 close frames -> 1 view; later states ['verified']; flicker track L=-2.29 (rejected)",
+      "kind": "synthetic"
+    },
+    {
+      "test": "18 Kalman filter: tracks a moving target (velocity recovered), covariance shrinks for a static one, invalid input ignored",
+      "passed": true,
+      "detail": "late error 0.16 m, v=(1.96, -1.00) m/s, sigma 2.00->0.43 m",
+      "kind": "synthetic"
+    },
+    {
+      "test": "19 cross-pass handling: tracks re-associate across passes; when they expire, spatial deduplication still yields one entry per object with original track IDs kept and neighbouring panels not merged",
+      "passed": true,
+      "detail": "tracker alone: 155 tracks -> 119 objects; with expiry between passes: 273 tracks -> 119 objects (truth 119), 117/117 panels merged from both passes",
+      "kind": "synthetic"
+    },
+    {
+      "test": "20 RANSAC grid estimation: orientation and row/column pitch recovered",
+      "passed": true,
+      "detail": "along bearing 89.97 deg (true 90), pitch 1.851/1.150 m (true 1.85/1.15), inliers 100%",
+      "kind": "synthetic"
+    },
+    {
+      "test": "21 DBSCAN-style clustering: two clusters and one isolated point",
+      "passed": true,
+      "detail": "labels [-1, 0, 1]",
+      "kind": "synthetic"
+    },
+    {
+      "test": "22 missing-panel candidates: hidden panels found, none where coverage is insufficient, unreliable grid -> insufficient evidence",
+      "passed": true,
+      "detail": "3 candidates for 3 hidden panels (position error 1 cm); with zero coverage: 0 candidates, 3 cells skipped",
+      "kind": "synthetic"
+    },
+    {
+      "test": "23a state file carries what Module D needs: missing-panel candidates, gate counters, coverage, anomalies",
+      "passed": true,
+      "detail": "3 missing-panel candidates, 119 objects",
+      "kind": "synthetic"
+    },
+    {
+      "test": "23 strict JSON: NaN / Infinity become null; every output file parses with a strict parser",
+      "passed": true,
+      "detail": "outputs re-parsed with parse_constant=raise",
+      "kind": "synthetic"
+    },
+    {
+      "test": "24 GeoJSON validity (RFC 7946): closed CCW rings, [lon, lat], and the validator rejects a clockwise ring",
+      "passed": true,
+      "detail": "119 features, 0 problems",
+      "kind": "synthetic"
+    },
+    {
+      "test": "25 checkpoint recovery: resumed run gives the same inventory as the uninterrupted run; damaged checkpoint refused",
+      "passed": true,
+      "detail": "119 objects identical after restart at frame 38",
+      "kind": "synthetic"
+    },
+    {
+      "test": "26 bounded memory: active tracks, archive, per-track history and RAM stay capped over a long mission",
+      "passed": true,
+      "detail": "27072 tracks created; active 150/150, archive 400/400, RAM 2.46 -> 2.46 MB between frame 350 and 700",
+      "kind": "synthetic"
+    },
+    {
+      "test": "27 event log stays bounded (rotates), every line is strict JSON; reset_mission clears state",
+      "passed": true,
+      "detail": "33 events kept in 792 + 3073 bytes",
+      "kind": "synthetic"
+    },
+    {
+      "test": "28 module-level API from files: load_mission, constraints, ingest_packet, process_frame, georeference, verify, Kalman, inventory, exports, status, reset",
+      "passed": true,
+      "detail": "1 object in the inventory (the hotspot, seen in one frame only, is treated as noise); status 2 frames",
+      "kind": "synthetic"
+    },
+    {
+      "test": "29 command-line run: a JSONL packet file produces the constraints, GeoJSON, state and event files (unreadable line skipped)",
+      "passed": true,
+      "detail": "11 packets",
+      "kind": "synthetic"
+    },
+    {
+      "test": "E1 georeferencing and size error against ground truth (synthetic)",
+      "passed": true,
+      "detail": "119/119 objects; position error mean 1.3 cm, max 2.3 cm; width error mean 0.8 cm, length error mean 0.6 cm",
+      "kind": "synthetic"
+    },
+    {
+      "test": "E2 every gate counted exactly: outside AOI, horizon, low scene confidence, bad telemetry, non-solar, empty frame",
+      "passed": true,
+      "detail": "outside_aoi=1 horizon=1 low_conf=1 bad_telemetry=1 non_solar=1 empty=1",
+      "kind": "synthetic"
+    },
+    {
+      "test": "E3 flickering false positives never reach the inventory; most real objects reach 'verified'",
+      "passed": true,
+      "detail": "states {'verified': 119}",
+      "kind": "synthetic"
+    },
+    {
+      "test": "E4 malformed packets and detections are rejected and counted, never raised; the good detection still works",
+      "passed": true,
+      "detail": "9 packets rejected, 1 skipped; malformed detections 5",
+      "kind": "synthetic"
+    },
+    {
+      "test": "E5 telemetry sync: pose older than the tolerance is extrapolated from the telemetry buffer; hopelessly stale pose is refused",
+      "passed": true,
+      "detail": "processed / stale_telemetry",
+      "kind": "synthetic"
+    },
+    {
+      "test": "E6 the Module A example packet from the specification ingests and georeferences",
+      "passed": true,
+      "detail": "2 tracks",
+      "kind": "synthetic"
+    },
+    {
+      "test": "E7 mission validation reports the example's non-square-pixel inconsistency (13.2x8.8 mm sensor vs 4000x3000 px)",
+      "passed": true,
+      "detail": "sensor size and image size imply non-square pixels (GSD 0.99 x 0.88 cm/px, 12 % apart). Ch",
+      "kind": "synthetic"
+    }
+  ]
+}
