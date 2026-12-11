@@ -1,0 +1,486 @@
+[
+    {
+        "image_id": "DJI_0753_MP4-28_jpg.rf.dfa764d53d312a5b3abf4262e53305ee",
+        "detections": [
+            {
+                "panel_id": "P001",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.7725,
+                "bounding_box": [
+                    335,
+                    548,
+                    357,
+                    585
+                ]
+            },
+            {
+                "panel_id": "P002",
+                "condition": null,
+                "status": "Uncertain",
+                "confidence": 0.4231,
+                "bounding_box": [
+                    298,
+                    507,
+                    322,
+                    552
+                ]
+            },
+            {
+                "panel_id": "P003",
+                "condition": null,
+                "status": "Uncertain",
+                "confidence": 0.4294,
+                "bounding_box": [
+                    319,
+                    596,
+                    339,
+                    639
+                ]
+            },
+            {
+                "panel_id": "P004",
+                "condition": null,
+                "status": "Uncertain",
+                "confidence": 0.4167,
+                "bounding_box": [
+                    343,
+                    567,
+                    387,
+                    640
+                ]
+            },
+            {
+                "panel_id": "P005",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.9237,
+                "bounding_box": [
+                    200,
+                    317,
+                    262,
+                    377
+                ]
+            },
+            {
+                "panel_id": "P006",
+                "condition": null,
+                "status": "Uncertain",
+                "confidence": 0.1293,
+                "bounding_box": [
+                    632,
+                    462,
+                    639,
+                    499
+                ]
+            },
+            {
+                "panel_id": "P007",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.7192,
+                "bounding_box": [
+                    305,
+                    470,
+                    318,
+                    483
+                ]
+            },
+            {
+                "panel_id": "P008",
+                "condition": null,
+                "status": "Uncertain",
+                "confidence": 0.429,
+                "bounding_box": [
+                    439,
+                    370,
+                    452,
+                    408
+                ]
+            }
+        ]
+    },
+    {
+        "image_id": "DJI_0753_MP4-31_jpg.rf.90b81d6a3b9ee707f9f7f8a1650e577a",
+        "detections": [
+            {
+                "panel_id": "P001",
+                "condition": null,
+                "status": "Uncertain",
+                "confidence": 0.277,
+                "bounding_box": [
+                    174,
+                    393,
+                    218,
+                    494
+                ]
+            },
+            {
+                "panel_id": "P002",
+                "condition": null,
+                "status": "Uncertain",
+                "confidence": 0.2001,
+                "bounding_box": [
+                    163,
+                    266,
+                    189,
+                    320
+                ]
+            },
+            {
+                "panel_id": "P003",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.8798,
+                "bounding_box": [
+                    143,
+                    183,
+                    165,
+                    206
+                ]
+            },
+            {
+                "panel_id": "P004",
+                "condition": null,
+                "status": "Uncertain",
+                "confidence": 0.4572,
+                "bounding_box": [
+                    116,
+                    180,
+                    162,
+                    284
+                ]
+            },
+            {
+                "panel_id": "P005",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.7528,
+                "bounding_box": [
+                    171,
+                    222,
+                    193,
+                    266
+                ]
+            }
+        ]
+    },
+    {
+        "image_id": "DJI_0753_MP4-34_jpg.rf.5b6e30595a378e4188786342e72971b7",
+        "detections": []
+    },
+    {
+        "image_id": "DJI_0753_MP4-40_jpg.rf.407ecea9c4f86f3fa85984c2e57acb16",
+        "detections": [
+            {
+                "panel_id": "P001",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.754,
+                "bounding_box": [
+                    22,
+                    0,
+                    55,
+                    58
+                ]
+            },
+            {
+                "panel_id": "P002",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.6304,
+                "bounding_box": [
+                    119,
+                    534,
+                    138,
+                    571
+                ]
+            },
+            {
+                "panel_id": "P003",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.5657,
+                "bounding_box": [
+                    424,
+                    148,
+                    460,
+                    229
+                ]
+            },
+            {
+                "panel_id": "P004",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.7742,
+                "bounding_box": [
+                    213,
+                    476,
+                    241,
+                    511
+                ]
+            },
+            {
+                "panel_id": "P005",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.6508,
+                "bounding_box": [
+                    180,
+                    532,
+                    197,
+                    554
+                ]
+            },
+            {
+                "panel_id": "P006",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.5094,
+                "bounding_box": [
+                    199,
+                    520,
+                    213,
+                    544
+                ]
+            },
+            {
+                "panel_id": "P007",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.7046,
+                "bounding_box": [
+                    117,
+                    577,
+                    133,
+                    601
+                ]
+            },
+            {
+                "panel_id": "P008",
+                "condition": null,
+                "status": "Uncertain",
+                "confidence": 0.317,
+                "bounding_box": [
+                    175,
+                    578,
+                    188,
+                    597
+                ]
+            },
+            {
+                "panel_id": "P009",
+                "condition": "Normal",
+                "status": "Classified",
+                "confidence": 0.6425,
+                "bounding_box": [
+                    540,
+                    16,
+                    559,
+                    77
+                ]
+            },
+            {
+                "panel_id": "P010",
+                "condition": null,
+                "status": "Uncertain",
+                "confidence": 0.1775,
+                "bounding_box": [
+                    535,
+                    63,
+                    542,
+                    86
+                ]
+            },
+            {
+                "panel_id": "P011",
+                "condition": null,
+                "status": "Uncertain",
+                "confidence": 0.2884,
+                "bounding_box": [
+                    166,
+                    570,
+                    173,
+                    585
+                ]
+            },
+            {
+                "panel_id": "P012",
+                "condition": null,
+                "status": "Uncertain",
+                "confidence": 0.4517,
+                "bounding_box": [
+                    387,
+                    308,
+                    400,
+                    332
+                ]
+            },
+            {
+                "panel_id": "P013",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.7579,
+                "bounding_box": [
+                    241,
+                    0,
+                    289,
+                    89
+                ]
+            },
+            {
+                "panel_id": "P014",
+                "condition": null,
+                "status": "Uncertain",
+                "confidence": 0.1785,
+                "bounding_box": [
+                    247,
+                    486,
+                    254,
+                    499
+                ]
+            },
+            {
+                "panel_id": "P015",
+                "condition": null,
+                "status": "Uncertain",
+                "confidence": 0.3664,
+                "bounding_box": [
+                    532,
+                    65,
+                    540,
+                    86
+                ]
+            }
+        ]
+    },
+    {
+        "image_id": "DJI_0753_MP4-49_jpg.rf.e59351c9c07bd216f4842860c0668721",
+        "detections": []
+    },
+    {
+        "image_id": "DJI_0753_MP4-5_jpg.rf.6858b2808db95696b152ee2dfe56bdca",
+        "detections": [
+            {
+                "panel_id": "P001",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.8969,
+                "bounding_box": [
+                    514,
+                    238,
+                    556,
+                    267
+                ]
+            },
+            {
+                "panel_id": "P002",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.828,
+                "bounding_box": [
+                    576,
+                    252,
+                    613,
+                    278
+                ]
+            },
+            {
+                "panel_id": "P003",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.8168,
+                "bounding_box": [
+                    553,
+                    134,
+                    621,
+                    166
+                ]
+            },
+            {
+                "panel_id": "P004",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.8429,
+                "bounding_box": [
+                    512,
+                    123,
+                    532,
+                    148
+                ]
+            },
+            {
+                "panel_id": "P005",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.7409,
+                "bounding_box": [
+                    465,
+                    336,
+                    506,
+                    362
+                ]
+            },
+            {
+                "panel_id": "P006",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.6468,
+                "bounding_box": [
+                    552,
+                    177,
+                    572,
+                    258
+                ]
+            },
+            {
+                "panel_id": "P007",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.5902,
+                "bounding_box": [
+                    316,
+                    13,
+                    332,
+                    22
+                ]
+            },
+            {
+                "panel_id": "P008",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.691,
+                "bounding_box": [
+                    315,
+                    15,
+                    334,
+                    43
+                ]
+            },
+            {
+                "panel_id": "P009",
+                "condition": "Damaged",
+                "status": "Classified",
+                "confidence": 0.5673,
+                "bounding_box": [
+                    315,
+                    14,
+                    333,
+                    29
+                ]
+            },
+            {
+                "panel_id": "P010",
+                "condition": null,
+                "status": "Uncertain",
+                "confidence": 0.2654,
+                "bounding_box": [
+                    305,
+                    11,
+                    311,
+                    20
+                ]
+            }
+        ]
+    }
+]
