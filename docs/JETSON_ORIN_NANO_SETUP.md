@@ -1,6 +1,6 @@
 # Jetson Orin Nano 8GB (JetPack 6.1) — Setup & Field-Readiness Checklist
 
-Tailored guide for deploying **Solar Farm Mission Control (`WORKSHOP-II`)** on an **NVIDIA Jetson Orin Nano 8GB Dev Kit** running **JetPack 6.1 (L4T R36.4, CUDA 12.6, TensorRT 10.3, Python 3.10)** using a native Python virtual environment (`--system-site-packages`).
+Tailored guide for deploying **Solar Farm Mission Control (`Drone-Solar-Workshop-II`)** on an **NVIDIA Jetson Orin Nano 8GB Dev Kit** running **JetPack 6.1 (L4T R36.4, CUDA 12.6, TensorRT 10.3, Python 3.10)** using a native Python virtual environment (`--system-site-packages`).
 
 ---
 
@@ -41,8 +41,8 @@ Clone the repository onto the Jetson Orin Nano and run [`scripts/setup_jetson_or
 
 ### Option A — Headless Edge + TensorRT FP16 Export + Offline Bench Test (Recommended)
 ```bash
-git clone https://github.com/Arfarusyaidi/WORKSHOP-II.git
-cd WORKSHOP-II
+git clone https://github.com/Arfarusyaidi/Drone-Solar-Workshop-II.git
+cd Drone-Solar-Workshop-II
 bash scripts/setup_jetson_orin_nano.sh --export-tensorrt --bench-test
 ```
 
@@ -173,5 +173,5 @@ Complete these sections when you add your camera and flight controller.
 | `A module that was compiled using NumPy 1.x cannot be run in NumPy 2.x` | `pandas`/`matplotlib` upgraded NumPy to 2.x over JetPack 6.1 bindings | Run `pip install "numpy>=1.24.0,<2.0"` (always include this pin in `pip install` commands) |
 | `AttributeError: module 'streamlit' has no attribute 'grid'` | JetPack 6.1 runs Python 3.10, capping Streamlit at `1.65.0` (`st.grid` needs `1.66+`) | Handled automatically by the `hasattr(st, "grid")` fallback in `dashboard/dashboard.py` |
 | `bash: ./start_dashboard.sh: Permission denied` | `.sh` file lacked `+x` mode bit | Run `chmod +x start_dashboard.sh` (or `git pull` to pick up `100755` mode from repo) |
-| `pip` warns `mediapipe` / `wandb` require `protobuf<5` | Pre-installed system packages on Jetson not used by `WORKSHOP-II` | Harmless for `WORKSHOP-II`; ignore unless you need `mediapipe` or `wandb` |
+| `pip` warns `mediapipe` / `wandb` require `protobuf<5` | Pre-installed system packages on Jetson not used by `Drone-Solar-Workshop-II` | Harmless for `Drone-Solar-Workshop-II`; ignore unless you need `mediapipe` or `wandb` |
 | Jetson freezes / OOM killed during `--export-tensorrt` | 8 GB shared RAM exhausted during TRT build | Enable 6 GB swapfile (Section 1), close desktop browser/GUI, and export one model at a time |

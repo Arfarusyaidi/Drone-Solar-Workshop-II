@@ -2,7 +2,7 @@
 # ==============================================================================
 # setup_jetson_orin_nano.sh
 # Idempotent Native JetPack 6.1 (L4T R36.4, CUDA 12.6, TensorRT 10.3, Py 3.10)
-# Setup Script for Solar Farm Mission Control (WORKSHOP-II)
+# Setup Script for Solar Farm Mission Control (Drone-Solar-Workshop-II)
 #
 # Target Hardware: NVIDIA Jetson Orin Nano 8GB Dev Kit
 # Environment:     Native JetPack 6.1 OS + Python venv (--system-site-packages)

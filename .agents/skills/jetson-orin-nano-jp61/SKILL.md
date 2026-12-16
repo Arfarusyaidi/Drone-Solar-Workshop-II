@@ -1,7 +1,7 @@
 ---
 name: jetson-orin-nano-jp61
 description: >-
-  Runbook and troubleshooting guide for deploying, updating, or debugging WORKSHOP-II
+  Runbook and troubleshooting guide for deploying, updating, or debugging Drone-Solar-Workshop-II
   on an NVIDIA Jetson Orin Nano 8GB Dev Kit running JetPack 6.1 (L4T R36.4, CUDA 12.6,
   TensorRT 10.3, Python 3.10). Use whenever installing Python packages on the Jetson,
   exporting YOLO26n TensorRT engines, or fixing PyTorch/TorchVision/NumPy/OpenCV/Streamlit

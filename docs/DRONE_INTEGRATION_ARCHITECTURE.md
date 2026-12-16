@@ -1,4 +1,4 @@
-# Drone & Wireless Dongle Integration Guide (`WORKSHOP-II`)
+# Drone & Wireless Dongle Integration Guide (`Drone-Solar-Workshop-II`)
 
 How to connect your **NVIDIA Jetson Orin Nano 8GB** (`pipeline/jetson_edge_runner.py`), **drone flight controller** (Pixhawk / ArduPilot / PX4), and **Ground Control Station (GCS)** laptop—using wireless dongle architectures similar to a lab TurtleBot setup—plus how to test the entire live loop **today without a physical drone**.
 
@@ -39,7 +39,7 @@ python pipeline/mavlink_sim_bridge.py --target udpout:<JETSON_IP>:14550 --rate 5
 ### Step 2 — Run `jetson_edge_runner.py` Listening for Live MAVLink on the Jetson
 In **Terminal 1 on the Jetson** (inside `.venv`):
 ```bash
-source ~/WORKSHOP-II/.venv/bin/activate
+source ~/Drone-Solar-Workshop-II/.venv/bin/activate
 
 # Prepare a small test folder if you don't have a camera yet
 mkdir -p /tmp/bench_imgs
