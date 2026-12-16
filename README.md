@@ -45,7 +45,14 @@ python pipeline/run_current_pipeline.py
 python pipeline/run_current_pipeline.py --images img1.jpg img2.jpg --pre-gate
 ```
 
-### 3. Run the Automated Regression & E2E Test Suite
+### 3. Setup on NVIDIA Jetson Orin Nano (JetPack 6.1)
+```bash
+# Native JetPack 6.1 (L4T R36.4) venv + TensorRT FP16 export + offline bench test
+bash scripts/setup_jetson_orin_nano.sh --export-tensorrt --bench-test
+```
+See the full JetPack 6.1 setup & field-readiness checklist in [docs/JETSON_ORIN_NANO_SETUP.md](docs/JETSON_ORIN_NANO_SETUP.md), and wireless dongle / Pixhawk drone integration options in [docs/DRONE_INTEGRATION_ARCHITECTURE.md](docs/DRONE_INTEGRATION_ARCHITECTURE.md).
+
+### 4. Run the Automated Regression & E2E Test Suite
 ```bash
 python tests/test_system_suite.py
 ```

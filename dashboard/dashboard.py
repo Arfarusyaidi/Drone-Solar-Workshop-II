@@ -24,6 +24,10 @@ from typing import Any, Dict, Optional
 import pandas as pd
 import streamlit as st
 
+# Compatibility shim for Python 3.10 / JetPack 6.1 (Streamlit 1.65.0 lacks st.grid)
+if not hasattr(st, "grid"):
+    st.grid = lambda cols=2, *, gap="small", **kw: st.container(horizontal=True, gap=gap)
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 for _p in (

@@ -7,7 +7,7 @@ Quick-reference guide for navigating every folder, module, and callable function
 ## 1. Repository Layout
 
 ```text
-WORKSHOP-II-main/
+Drone-Solar-Workshop-II/
 ├── README.md                                  # Root project overview, architecture, quickstart & module links
 ├── start_dashboard.bat / start_dashboard.sh   # 1-click Windows & Linux/Jetson startup scripts
 ├── requirements.txt                           # Ground-station / VS Code dependencies

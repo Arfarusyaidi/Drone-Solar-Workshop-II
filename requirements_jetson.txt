@@ -1,15 +1,35 @@
-# Onboard Companion Computer (NVIDIA Jetson Orin Nano / Jetson Nano)
+# Onboard Companion Computer (NVIDIA Jetson Orin Nano 8GB / JetPack 6.1, L4T R36.4)
 # Headless Edge Stack: Module A (YOLO26n/TensorRT) + Module B (stdlib-only) + MAVLink Bridge
-# Do NOT install Streamlit/Plotly/PyDeck onboard during flight.
+# Do NOT install Streamlit/Plotly/PyDeck onboard during flight (use --with-dashboard in
+# scripts/setup_jetson_orin_nano.sh only for ground demos).
 #
-# Note: On NVIDIA Jetson, install NVIDIA's JetPack-matched PyTorch & TorchVision wheels first
-# (https://forums.developer.nvidia.com/t/pytorch-for-jetson/72048), then run:
-#   pip install -r requirements_jetson.txt
+# Recommended automated install on Jetson Orin Nano (JetPack 6.1):
+#   bash scripts/setup_jetson_orin_nano.sh --export-tensorrt --bench-test
+#
+# Manual prerequisites before running `pip install -r requirements_jetson.txt`:
+#   1. Create venv with system packages so JetPack's `tensorrt` and GStreamer `python3-opencv` are visible:
+#        python3 -m venv --system-site-packages .venv && source .venv/bin/activate
+#   2. Install libcusparselt0 + NVIDIA's JetPack 6.1 PyTorch wheel + matching torchvision 0.20.0
+#      (see docs/JETSON_ORIN_NANO_SETUP.md).
 
-ultralytics>=8.3.0
-opencv-python-headless>=4.8.0
+# YOLO26n requires ultralytics >= 8.4.0 (8.3.x does not support YOLO26 architectures)
+ultralytics>=8.4.0
+
+# Pin NumPy < 2.0 for ABI compatibility with JetPack 6.1 system python3-opencv, TensorRT & PyTorch
+numpy>=1.24.0,<2.0
+
+# Image EXIF/XMP metadata & sizing
 Pillow>=10.0.0
-numpy>=1.24.0
 
-# Optional live autopilot telemetry bridge (Pixhawk / ArduPilot / PX4 over UART or UDP)
+# TensorRT FP16 export toolchain (`jetson_edge_runner.py --export-tensorrt`)
+onnx>=1.16.0
+onnxslim>=0.1.31
+
+# OpenCV: On JetPack 6.1, keep system `python3-opencv` (built with GStreamer for CSI nvarguscamerasrc).
+# Installing PyPI `opencv-python-headless` shadows system OpenCV and disables cv2.CAP_GSTREAMER.
+# Only uncomment below if you are NOT using a CSI/GStreamer camera and system python3-opencv is absent:
+# opencv-python-headless>=4.8.0
+
+# Optional live autopilot telemetry bridge (Pixhawk / ArduPilot / PX4 over UART, USB, or UDP)
 pymavlink>=2.4.41
+pyserial>=3.5
