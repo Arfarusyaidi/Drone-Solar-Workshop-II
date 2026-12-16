@@ -273,6 +273,92 @@ def waypoints_from_planner_dicts(
     return out
 
 
+def load_waypoints_from_mission_files(
+    workshop_root: Path,
+    ref_lat: float | None = None,
+    ref_lon: float | None = None,
+    default_alt_m: float = 3.0,
+) -> tuple[list[tuple[float, float, float]], float | None, float | None, list[GeoJSONZone]]:
+    """
+    Load waypoints and restricted zones from the newest saved mission JSON
+    in outputs/saved_missions/*.json or QGroundControl plan in outputs/*.plan.
+    """
+    saved_dir = workshop_root / "outputs" / "saved_missions"
+    plan_files = (
+        sorted(saved_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if saved_dir.is_dir()
+        else []
+    )
+    qgc_files = sorted((workshop_root / "outputs").glob("*.plan"), key=lambda p: p.stat().st_mtime, reverse=True)
+
+    raw_wps: list[dict[str, Any]] = []
+    extra_zones: list[GeoJSONZone] = []
+    source_desc: str | None = None
+
+    if plan_files:
+        source_desc = str(plan_files[0])
+        try:
+            data = json.loads(plan_files[0].read_text(encoding="utf-8"))
+        except Exception as exc:
+            _log("ERROR", f"Failed to read saved mission '{source_desc}': {exc}")
+            data = {}
+        raw_wps = list(data.get("waypoints") or [])
+        for idx, rz in enumerate(data.get("restricted_zones") or []):
+            if len(rz) >= 3:
+                ring_lonlat = [[float(pt[1]), float(pt[0])] for pt in rz]
+                extra_zones.append(
+                    GeoJSONZone(
+                        feature_id=f"restricted_zone_{idx + 1}",
+                        geometry_type="Polygon",
+                        properties={"source": "mission_planner_restricted_zone"},
+                        rings_lonlat=[ring_lonlat],
+                    )
+                )
+    elif qgc_files:
+        source_desc = str(qgc_files[0])
+        try:
+            data = json.loads(qgc_files[0].read_text(encoding="utf-8"))
+        except Exception as exc:
+            _log("ERROR", f"Failed to read QGC plan '{source_desc}': {exc}")
+            data = {}
+        for item in (data.get("mission") or {}).get("items") or []:
+            params = item.get("params") or []
+            if len(params) >= 7 and params[4] is not None and params[5] is not None:
+                raw_wps.append(
+                    {
+                        "lat": float(params[4]),
+                        "lon": float(params[5]),
+                        "altitude_m": float(params[6] if params[6] is not None else default_alt_m),
+                    }
+                )
+        for idx, poly_obj in enumerate(((data.get("geoFence") or {}).get("polygons") or [])):
+            if not poly_obj.get("inclusion", True) and len(poly_obj.get("polygon") or []) >= 3:
+                ring_lonlat = [[float(pt[1]), float(pt[0])] for pt in poly_obj["polygon"]]
+                extra_zones.append(
+                    GeoJSONZone(
+                        feature_id=f"geofence_excl_{idx + 1}",
+                        geometry_type="Polygon",
+                        properties={"source": "qgc_geofence"},
+                        rings_lonlat=[ring_lonlat],
+                    )
+                )
+
+    if not raw_wps:
+        return [], ref_lat, ref_lon, extra_zones
+
+    if ref_lat is None or ref_lon is None:
+        ref_lat = float(raw_wps[0]["lat"])
+        ref_lon = float(raw_wps[0]["lon"])
+        _log("INFO", f"Using first mission waypoint as ENU origin: lat={ref_lat:.6f}, lon={ref_lon:.6f}")
+
+    enu_wps = waypoints_from_planner_dicts(
+        raw_wps, ref_lat=ref_lat, ref_lon=ref_lon, default_alt_m=default_alt_m
+    )
+    if source_desc and enu_wps:
+        _log("INFO", f"Loaded {len(enu_wps)} mission waypoint(s) from {source_desc}")
+    return enu_wps, ref_lat, ref_lon, extra_zones
+
+
 @dataclass
 class MissionSimConfig:
     geojson_rel_path: Path = Path("outputs") / "module_b_inventory.geojson"
@@ -398,40 +484,50 @@ def run_sim_test(config: MissionSimConfig | None = None) -> SimRunResult:
         ref_lat = float(cfg.planner_waypoints[0]["lat"])
         ref_lon = float(cfg.planner_waypoints[0]["lon"])
         _log("INFO", f"Using first planner waypoint as ENU origin: lat={ref_lat:.6f}, lon={ref_lon:.6f}")
-    elif (ref_lat is None or ref_lon is None) and zones and zones[0].rings_lonlat[0]:
-        ref_lon = zones[0].rings_lonlat[0][0][0]
-        ref_lat = zones[0].rings_lonlat[0][0][1]
-        _log("INFO", f"Using first GeoJSON vertex as local ENU origin: lat={ref_lat:.6f}, lon={ref_lon:.6f}")
+
+    from reactive_avoidance import ReactiveGeoJsonPlanner
+
+    extra_zones: list[GeoJSONZone] = []
+    if cfg.planner_waypoints:
+        if ref_lat is None or ref_lon is None:
+            ref_lat = float(cfg.planner_waypoints[0]["lat"])
+            ref_lon = float(cfg.planner_waypoints[0]["lon"])
+        nominal_wps = waypoints_from_planner_dicts(
+            cfg.planner_waypoints, ref_lat=ref_lat, ref_lon=ref_lon, default_alt_m=cfg.drone_alt_m
+        )
+    else:
+        file_wps, ref_lat, ref_lon, extra_zones = load_waypoints_from_mission_files(
+            workshop_root=workshop_root,
+            ref_lat=ref_lat,
+            ref_lon=ref_lon,
+            default_alt_m=cfg.drone_alt_m,
+        )
+        if extra_zones:
+            zones = zones + extra_zones
+
+        if (ref_lat is None or ref_lon is None) and zones and zones[0].rings_lonlat[0]:
+            ref_lon = zones[0].rings_lonlat[0][0][0]
+            ref_lat = zones[0].rings_lonlat[0][0][1]
+            _log("INFO", f"Using first GeoJSON vertex as local ENU origin: lat={ref_lat:.6f}, lon={ref_lon:.6f}")
+
+        if len(file_wps) >= 2:
+            nominal_wps = file_wps
+        else:
+            min_x, max_x, min_y, max_y = compute_zones_bbox_enu(zones, ref_lat or 0.0, ref_lon or 0.0)
+            nominal_wps = build_through_obstacle_waypoints(
+                min_x=min_x,
+                max_x=max_x,
+                min_y=min_y,
+                max_y=max_y,
+                margin_m=25.0,
+                drone_alt_m=cfg.drone_alt_m,
+            )
 
     if not zones:
         _log("ALERT", "No GeoJSON zones available; simulation will run with 0 zones.")
 
-    for leg_idx, (x_m, y_m, alt_m) in enumerate(cfg.legs_xy_alt):
-        if ref_lat is None or ref_lon is None:
-            _log("ALERT", f"Leg {leg_idx}: Missing reference (lat, lon) origin.")
-            continue
-        q_lat, q_lon = local_enu_m_to_latlon(x_m, y_m, ref_lat, ref_lon)
-        hits = [z for z in zones if point_in_zone_lonlat(q_lon, q_lat, z)]
-        nearest_m, nearest_z = nearest_zone_distance_m(q_lat, q_lon, zones)
-        if hits:
-            _log(
-                "INFO",
-                f"Leg {leg_idx} local=({x_m:.1f}m, {y_m:.1f}m, alt={alt_m:.1f}m) "
-                f"-> ({q_lat:.6f}, {q_lon:.6f}) | INSIDE zone(s): {[h.feature_id for h in hits]}",
-            )
-        else:
-            near_txt = (
-                f"{nearest_m:.2f}m ({nearest_z.feature_id})"
-                if nearest_m is not None and nearest_z
-                else "N/A"
-            )
-            _log(
-                "ALERT",
-                f"Leg {leg_idx} local=({x_m:.1f}m, {y_m:.1f}m, alt={alt_m:.1f}m) "
-                f"-> ({q_lat:.6f}, {q_lon:.6f}) | NO zone match | nearest={near_txt}",
-            )
-
     if ref_lat is None or ref_lon is None:
+        _log("ALERT", "Missing reference (lat, lon) origin.")
         return SimRunResult(
             workshop_root=workshop_root,
             zones=zones,
@@ -440,23 +536,6 @@ def run_sim_test(config: MissionSimConfig | None = None) -> SimRunResult:
             nominal_waypoints=[],
             records=[],
             detour_history=[],
-        )
-
-    from reactive_avoidance import ReactiveGeoJsonPlanner
-
-    if cfg.planner_waypoints:
-        nominal_wps = waypoints_from_planner_dicts(
-            cfg.planner_waypoints, ref_lat=ref_lat, ref_lon=ref_lon, default_alt_m=cfg.drone_alt_m
-        )
-    else:
-        min_x, max_x, min_y, max_y = compute_zones_bbox_enu(zones, ref_lat, ref_lon)
-        nominal_wps = build_through_obstacle_waypoints(
-            min_x=min_x,
-            max_x=max_x,
-            min_y=min_y,
-            max_y=max_y,
-            margin_m=25.0,
-            drone_alt_m=cfg.drone_alt_m,
         )
 
     if len(nominal_wps) < 2:
@@ -471,10 +550,13 @@ def run_sim_test(config: MissionSimConfig | None = None) -> SimRunResult:
             detour_history=[],
         )
 
+    max_wp_alt = max(w[2] for w in nominal_wps)
+    effective_obs_h = max(float(cfg.obstacle_height_m), max_wp_alt + 2.0)
+
     planner = ReactiveGeoJsonPlanner(
         ref_lat=ref_lat,
         ref_lon=ref_lon,
-        obstacle_height_m=cfg.obstacle_height_m,
+        obstacle_height_m=effective_obs_h,
         orb_radius_m=cfg.orb_radius_m,
         safety_margin_m=cfg.clearance_radius_m,
         grid_res_m=cfg.grid_res_m,
@@ -484,8 +566,9 @@ def run_sim_test(config: MissionSimConfig | None = None) -> SimRunResult:
 
     _log(
         "INFO",
-        f"Through-obstacle sim | obs_h={cfg.obstacle_height_m:.1f}m | "
-        f"drone_alt={cfg.drone_alt_m:.1f}m | orb_keepout={(cfg.orb_radius_m + cfg.clearance_radius_m):.1f}m",
+        f"Through-obstacle sim | obs_h={effective_obs_h:.1f}m | "
+        f"wp_alt_range=({min(w[2] for w in nominal_wps):.1f}..{max_wp_alt:.1f}m) | "
+        f"orb_keepout={(cfg.orb_radius_m + cfg.clearance_radius_m):.1f}m",
     )
 
     wp_idx = 1

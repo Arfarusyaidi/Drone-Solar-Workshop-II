@@ -1,4 +1,4 @@
-{"event":"mission_reset","mission_id":"REAL_001","timestamp":1797425270.4981005}
+{"event":"mission_reset","mission_id":"REAL_001","timestamp":1797429566.875751}
 {"event":"track_created","track_id":1,"frame":0,"class":"damaged","timestamp":1700000000.0}
 {"event":"track_created","track_id":2,"frame":0,"class":"damaged","timestamp":1700000000.0}
 {"event":"track_created","track_id":3,"frame":0,"class":"damaged","timestamp":1700000000.0}

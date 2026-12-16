@@ -18,3 +18,4 @@ Module C owns the UAV flight telemetry interface, survey route generation from M
 
 - **Ground-Station Replay / Planning:** Fully operational using recorded telemetry (`data/2_drone_telemetry_per_frame.csv`) and user-uploaded autopilot CSVs.
 - **Live Flight Hardware:** Hardware commands (**Return to Home**, **Abort Mission**) remain safely locked in the dashboard until an onboard MAVLink link is connected (supported via `pipeline/jetson_edge_runner.py --mavlink ...`).
+
