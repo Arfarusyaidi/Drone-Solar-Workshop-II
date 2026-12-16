@@ -1,5 +1,5 @@
 {
-  "generated_at": 1797315387.4573073,
+  "generated_at": 1797425270.5102363,
   "mission_id": "REAL_001",
   "tracker": {
     "mode": "batch",
@@ -119,8 +119,8 @@
     640,
     640
   ],
-  "image_size_source": "configured by operator",
-  "telemetry_source": "C:\\Users\\ASUS\\Documents\\AI sem 5\\WORKSHOP II\\WORKSHOP-II-main\\WORKSHOP-II-main\\module_c\\data\\2_drone_telemetry_per_frame.csv",
+  "image_size_source": "ASSUMED 640x640 (Roboflow/YOLO export size; largest box coordinate is 640px). The original images are not in the repository - supply image_size or images_dir if different",
+  "telemetry_source": "/mnt/Games/Games/Kuiz/Workshop/Workshop2/WORKSHOP-II/module_c/data/2_drone_telemetry_per_frame.csv",
   "telemetry_frames_paired": [
     0,
     6,
@@ -132,5 +132,5 @@
   "telemetry_pairing": "images are paired with poses evenly over the telemetry stream in natural frame order; batch JSON has no capture timestamps, so pairing is by order",
   "timestamps": "Timestamp_s + epoch 1700000000 s (Module B requires > 0)",
   "pre_gate_should_capture_or_detect": false,
-  "camera_note": "operator camera parameters: focal_length=10.0 mm, sensor=13.2x13.2 mm"
+  "camera_note": "focal length 10 mm and sensor width 13.2 mm are Module B defaults, not a measured calibration"
 }

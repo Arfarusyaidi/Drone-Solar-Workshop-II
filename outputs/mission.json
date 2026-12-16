@@ -16,7 +16,7 @@
     "drone_speed_mps": 1.99,
     "camera_fps": 0.333,
     "exposure_s": 0.001,
-    "altitude_min_m": 5.0,
+    "altitude_min_m": 5.9,
     "altitude_max_m": 34.3,
     "max_motion_blur_px": 0.5,
     "min_panel_pixels": 30

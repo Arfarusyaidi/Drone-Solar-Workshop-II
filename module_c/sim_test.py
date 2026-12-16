@@ -1,0 +1,691 @@
+from __future__ import annotations
+
+import csv
+import importlib
+import json
+import math
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+
+@dataclass
+class TelemetrySnapshot:
+    frame_index: int = 0
+    timestamp_s: float = 0.0
+    lat: float | None = None
+    lon: float | None = None
+    alt_agl_m: float = 3.0
+    yaw_deg: float = 0.0
+    mode: str = "NOMINAL"
+
+
+@dataclass
+class GeoJSONZone:
+    feature_id: str
+    geometry_type: str
+    properties: dict[str, Any]
+    rings_lonlat: list[list[list[float]]]
+
+
+@dataclass
+class SimStepRecord:
+    step: int
+    pos_enu: tuple[float, float, float]
+    latlon: tuple[float, float]
+    mode: str
+    matched_zone_ids: list[str]
+    nearest_m: float | None
+    orb_touching_ids: list[str]
+    telemetry: TelemetrySnapshot
+
+
+@dataclass
+class SimRunResult:
+    workshop_root: Path
+    zones: list[GeoJSONZone]
+    ref_lat: float | None
+    ref_lon: float | None
+    nominal_waypoints: list[tuple[float, float, float]]
+    records: list[SimStepRecord]
+    detour_history: list[Any]
+    exported_files: dict[str, Path] = field(default_factory=dict)
+
+
+def _log(level: str, msg: str) -> None:
+    print(f"[{level}] {msg}")
+
+
+def find_workshop_root(start_path: Path | None = None) -> Path:
+    anchor = (start_path or Path(__file__)).resolve()
+    search_starts = [anchor if anchor.is_dir() else anchor.parent, Path.cwd().resolve()]
+
+    for base in search_starts:
+        if base.name.lower() == "workshop-ii":
+            return base
+        for parent in [base, *base.parents]:
+            if parent.name.lower() == "workshop-ii":
+                return parent
+            direct_child = parent / "WORKSHOP-II"
+            if direct_child.is_dir():
+                return direct_child.resolve()
+
+    return Path(__file__).resolve().parent.parent.resolve()
+
+
+def _ensure_module_b_on_syspath(workshop_root: Path) -> None:
+    for mod_dir in (
+        workshop_root / "mod_b_edge_V2",
+        workshop_root / "module_b_edge_output",
+        workshop_root / "outputs",
+        workshop_root,
+    ):
+        if mod_dir.is_dir() and str(mod_dir) not in sys.path:
+            sys.path.insert(0, str(mod_dir))
+
+
+def check_module_b_edge(workshop_root: Path, module_name: str = "module_b_edge") -> None:
+    _ensure_module_b_on_syspath(workshop_root)
+    try:
+        mod = importlib.import_module(module_name)
+        _log(
+            "INFO",
+            f"Imported '{module_name}' from {getattr(mod, '__file__', 'unknown')} "
+            "(ignoring temp GeoJSONs in mod_b_edge_V2)",
+        )
+    except Exception as exc:
+        _log("WARN", f"Could not import '{module_name}': {exc}")
+
+
+def load_geojson_from_output(workshop_root: Path, relative_geojson: Path) -> list[GeoJSONZone]:
+    target_path = (workshop_root / relative_geojson).resolve()
+    if not target_path.exists() or not target_path.is_file():
+        _log("ALERT", f"GeoJSON file NOT FOUND: {target_path}")
+        return []
+
+    _log("INFO", f"Reading GeoJSON file: {target_path}")
+    try:
+        raw = json.loads(target_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        _log("ERROR", f"Failed to parse GeoJSON file '{target_path}': {exc}")
+        return []
+
+    if not isinstance(raw, dict):
+        _log("ERROR", "GeoJSON payload is not a JSON object.")
+        return []
+
+    raw_type = raw.get("type")
+    if raw_type == "FeatureCollection":
+        features = raw.get("features", [])
+    elif raw_type == "Feature":
+        features = [raw]
+    else:
+        _log("ALERT", f"Unsupported or missing GeoJSON root type: {raw_type!r}")
+        return []
+
+    zones: list[GeoJSONZone] = []
+    for idx, feat in enumerate(features):
+        if not isinstance(feat, dict):
+            continue
+        geom = feat.get("geometry") or {}
+        gtype = geom.get("type")
+        coords = geom.get("coordinates")
+        props = feat.get("properties") or {}
+        feat_id = str(feat.get("id") or props.get("id") or props.get("name") or f"feature_{idx}")
+
+        if not coords:
+            continue
+
+        if gtype == "Polygon":
+            rings = [[[float(pt[0]), float(pt[1])] for pt in ring] for ring in coords]
+            zones.append(GeoJSONZone(feat_id, gtype, props, rings))
+        elif gtype == "MultiPolygon":
+            for poly_idx, poly in enumerate(coords):
+                rings = [[[float(pt[0]), float(pt[1])] for pt in ring] for ring in poly]
+                zones.append(GeoJSONZone(f"{feat_id}_poly{poly_idx}", gtype, props, rings))
+
+    if not zones:
+        _log("ALERT", "GeoJSON loaded, but 0 valid Polygon/MultiPolygon features were parsed.")
+    else:
+        _log("INFO", f"Loaded {len(zones)} GeoJSON polygon zone(s).")
+    return zones
+
+
+def latlon_to_local_enu_m(lat: float, lon: float, ref_lat: float, ref_lon: float) -> tuple[float, float]:
+    meters_per_deg_lat = 111_320.0
+    meters_per_deg_lon = 111_320.0 * math.cos(math.radians(ref_lat))
+    east_m = (lon - ref_lon) * meters_per_deg_lon
+    north_m = (lat - ref_lat) * meters_per_deg_lat
+    return east_m, north_m
+
+
+def local_enu_m_to_latlon(east_m: float, north_m: float, ref_lat: float, ref_lon: float) -> tuple[float, float]:
+    meters_per_deg_lat = 111_320.0
+    meters_per_deg_lon = 111_320.0 * math.cos(math.radians(ref_lat))
+    lat = ref_lat + (north_m / meters_per_deg_lat)
+    lon = ref_lon + (east_m / meters_per_deg_lon)
+    return lat, lon
+
+
+def _point_in_ring_lonlat(lon: float, lat: float, ring: list[list[float]]) -> bool:
+    if len(ring) < 3:
+        return False
+    inside = False
+    n = len(ring)
+    for i in range(n):
+        x1, y1 = ring[i][0], ring[i][1]
+        x2, y2 = ring[(i + 1) % n][0], ring[(i + 1) % n][1]
+        dy = y2 - y1
+        if abs(dy) <= 1e-12:
+            dy = 1e-12
+        if ((y1 > lat) != (y2 > lat)) and (lon < (x2 - x1) * (lat - y1) / dy + x1):
+            inside = not inside
+    return inside
+
+
+def point_in_zone_lonlat(lon: float, lat: float, zone: GeoJSONZone) -> bool:
+    if not zone.rings_lonlat:
+        return False
+    outer = zone.rings_lonlat[0]
+    holes = zone.rings_lonlat[1:]
+    if not _point_in_ring_lonlat(lon, lat, outer):
+        return False
+    return not any(_point_in_ring_lonlat(lon, lat, hole) for hole in holes)
+
+
+def nearest_zone_distance_m(
+    lat: float, lon: float, zones: list[GeoJSONZone]
+) -> tuple[float | None, GeoJSONZone | None]:
+    if not zones:
+        return None, None
+
+    best_dist = float("inf")
+    best_zone: GeoJSONZone | None = None
+
+    for zone in zones:
+        for ring in zone.rings_lonlat:
+            for pt in ring:
+                z_lon, z_lat = pt[0], pt[1]
+                dx, dy = latlon_to_local_enu_m(lat, lon, z_lat, z_lon)
+                d = math.hypot(dx, dy)
+                if d < best_dist:
+                    best_dist = d
+                    best_zone = zone
+
+    return (None if math.isinf(best_dist) else best_dist), best_zone
+
+
+def compute_zones_bbox_enu(
+    zones: list[GeoJSONZone], ref_lat: float, ref_lon: float
+) -> tuple[float, float, float, float]:
+    xs: list[float] = []
+    ys: list[float] = []
+    for zone in zones:
+        if not zone.rings_lonlat:
+            continue
+        for pt in zone.rings_lonlat[0]:
+            ex, ny = latlon_to_local_enu_m(float(pt[1]), float(pt[0]), ref_lat, ref_lon)
+            xs.append(ex)
+            ys.append(ny)
+    if not xs or not ys:
+        return (-10.0, 10.0, -10.0, 10.0)
+    return (min(xs), max(xs), min(ys), max(ys))
+
+
+def build_through_obstacle_waypoints(
+    min_x: float,
+    max_x: float,
+    min_y: float,
+    max_y: float,
+    margin_m: float = 25.0,
+    pad_m: float = 4.0,
+    drone_alt_m: float = 3.0,
+) -> list[tuple[float, float, float]]:
+    x_lo = min_x - pad_m
+    x_hi = max_x + pad_m
+    y_lo = min_y - pad_m
+    y_hi = max_y + pad_m
+    mid_x = 0.5 * (x_lo + x_hi)
+    mid_y = 0.5 * (y_lo + y_hi)
+
+    return [
+        (x_hi, mid_y, drone_alt_m),
+        (x_lo, mid_y, drone_alt_m),
+        (mid_x, y_hi, drone_alt_m),
+        (mid_x, y_lo, drone_alt_m),
+    ]
+
+
+def waypoints_from_planner_dicts(
+    planner_wps: Sequence[Mapping[str, Any]],
+    ref_lat: float,
+    ref_lon: float,
+    default_alt_m: float = 3.0,
+) -> list[tuple[float, float, float]]:
+    out: list[tuple[float, float, float]] = []
+    for wp in planner_wps:
+        if "lat" not in wp or "lon" not in wp:
+            continue
+        ex, ny = latlon_to_local_enu_m(float(wp["lat"]), float(wp["lon"]), ref_lat, ref_lon)
+        alt = float(wp.get("altitude_m", wp.get("alt_m", default_alt_m)))
+        out.append((ex, ny, alt))
+    return out
+
+
+@dataclass
+class MissionSimConfig:
+    geojson_rel_path: Path = Path("outputs") / "module_b_inventory.geojson"
+    origin_lat: float | None = None
+    origin_lon: float | None = None
+    obstacle_height_m: float = 5.0
+    drone_alt_m: float = 3.0
+    orb_radius_m: float = 3.0
+    clearance_radius_m: float = 0.5
+    grid_res_m: float = 0.75
+    side_preference: int = 1
+    step_m: float = 1.0
+    max_steps: int = 1200
+    export_outputs: bool = True
+    planner_waypoints: list[dict[str, Any]] = field(default_factory=list)
+    legs_xy_alt: list[tuple[float, float, float]] = field(
+        default_factory=lambda: [
+            (0.0, 120.0, 20.0),
+            (119.9, 120.0, 20.0),
+            (119.9, 120.0, 25.0),
+        ]
+    )
+
+
+def export_sim_outputs(sim_result: SimRunResult, out_dir: Path | None = None) -> dict[str, Path]:
+    target_dir = (out_dir or (sim_result.workshop_root / "outputs")).resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    tel_csv_path = target_dir / "sim_3d_telemetry_per_frame.csv"
+    fieldnames = [
+        "Frame_Index",
+        "Timestamp_s",
+        "Telemetry_Lat",
+        "Telemetry_Lon",
+        "True_Lat",
+        "True_Lon",
+        "Telemetry_Alt_AGL_m",
+        "True_Alt_AGL_m",
+        "Drone_Yaw_deg",
+        "Drone_Pitch_deg",
+        "Drone_Roll_deg",
+        "Gimbal_Yaw_deg",
+        "Gimbal_Pitch_deg",
+        "Gimbal_Roll_deg",
+        "Mode",
+        "Pos_X_m",
+        "Pos_Y_m",
+        "Nearest_Zone_m",
+        "Orb_Touching_Count",
+    ]
+
+    with tel_csv_path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fieldnames)
+        writer.writeheader()
+        prev_pos = None
+        for rec in sim_result.records:
+            px, py, pz = rec.pos_enu
+            yaw_deg = 0.0
+            if prev_pos is not None:
+                dx, dy = px - prev_pos[0], py - prev_pos[1]
+                if math.hypot(dx, dy) > 1e-6:
+                    yaw_deg = (math.degrees(math.atan2(dx, dy)) + 360.0) % 360.0
+            prev_pos = (px, py, pz)
+            lat, lon = rec.latlon
+            writer.writerow(
+                {
+                    "Frame_Index": rec.step,
+                    "Timestamp_s": rec.telemetry.timestamp_s,
+                    "Telemetry_Lat": f"{lat:.7f}",
+                    "Telemetry_Lon": f"{lon:.7f}",
+                    "True_Lat": f"{lat:.7f}",
+                    "True_Lon": f"{lon:.7f}",
+                    "Telemetry_Alt_AGL_m": f"{pz:.3f}",
+                    "True_Alt_AGL_m": f"{pz:.3f}",
+                    "Drone_Yaw_deg": f"{yaw_deg:.2f}",
+                    "Drone_Pitch_deg": "0.00",
+                    "Drone_Roll_deg": "0.00",
+                    "Gimbal_Yaw_deg": f"{yaw_deg:.1f}",
+                    "Gimbal_Pitch_deg": "-90.0",
+                    "Gimbal_Roll_deg": "0.0",
+                    "Mode": rec.mode,
+                    "Pos_X_m": f"{px:.3f}",
+                    "Pos_Y_m": f"{py:.3f}",
+                    "Nearest_Zone_m": "" if rec.nearest_m is None else f"{rec.nearest_m:.3f}",
+                    "Orb_Touching_Count": len(rec.orb_touching_ids),
+                }
+            )
+
+    summary_path = target_dir / "sim_3d_detour_summary.json"
+    summary_payload = {
+        "ref_lat": sim_result.ref_lat,
+        "ref_lon": sim_result.ref_lon,
+        "nominal_waypoints": [list(w) for w in sim_result.nominal_waypoints],
+        "total_steps": len(sim_result.records),
+        "final_pos_enu": list(sim_result.records[-1].pos_enu) if sim_result.records else None,
+        "detours": [
+            {
+                "obstacle_ids": getattr(d, "obstacle_ids", []),
+                "side": getattr(d, "side", ""),
+                "reason": getattr(d, "reason", ""),
+                "detour_waypoints": [list(w) for w in getattr(d, "detour_waypoints", [])],
+                "rejoin_point": list(getattr(d, "rejoin_point", ())),
+            }
+            for d in sim_result.detour_history
+        ],
+    }
+    summary_path.write_text(json.dumps(summary_payload, indent=2), encoding="utf-8")
+    return {"telemetry_csv": tel_csv_path, "detour_summary_json": summary_path}
+
+
+def run_sim_test(config: MissionSimConfig | None = None) -> SimRunResult:
+    cfg = config or MissionSimConfig()
+    _log("INFO", "Starting sim_test.py simulation brain with reactive_avoidance.py")
+
+    workshop_root = find_workshop_root()
+    _log("INFO", f"Resolved WORKSHOP-II root: {workshop_root}")
+    check_module_b_edge(workshop_root, "module_b_edge")
+    zones = load_geojson_from_output(workshop_root, cfg.geojson_rel_path)
+
+    ref_lat = cfg.origin_lat
+    ref_lon = cfg.origin_lon
+    if (ref_lat is None or ref_lon is None) and cfg.planner_waypoints:
+        ref_lat = float(cfg.planner_waypoints[0]["lat"])
+        ref_lon = float(cfg.planner_waypoints[0]["lon"])
+        _log("INFO", f"Using first planner waypoint as ENU origin: lat={ref_lat:.6f}, lon={ref_lon:.6f}")
+    elif (ref_lat is None or ref_lon is None) and zones and zones[0].rings_lonlat[0]:
+        ref_lon = zones[0].rings_lonlat[0][0][0]
+        ref_lat = zones[0].rings_lonlat[0][0][1]
+        _log("INFO", f"Using first GeoJSON vertex as local ENU origin: lat={ref_lat:.6f}, lon={ref_lon:.6f}")
+
+    if not zones:
+        _log("ALERT", "No GeoJSON zones available; simulation will run with 0 zones.")
+
+    for leg_idx, (x_m, y_m, alt_m) in enumerate(cfg.legs_xy_alt):
+        if ref_lat is None or ref_lon is None:
+            _log("ALERT", f"Leg {leg_idx}: Missing reference (lat, lon) origin.")
+            continue
+        q_lat, q_lon = local_enu_m_to_latlon(x_m, y_m, ref_lat, ref_lon)
+        hits = [z for z in zones if point_in_zone_lonlat(q_lon, q_lat, z)]
+        nearest_m, nearest_z = nearest_zone_distance_m(q_lat, q_lon, zones)
+        if hits:
+            _log(
+                "INFO",
+                f"Leg {leg_idx} local=({x_m:.1f}m, {y_m:.1f}m, alt={alt_m:.1f}m) "
+                f"-> ({q_lat:.6f}, {q_lon:.6f}) | INSIDE zone(s): {[h.feature_id for h in hits]}",
+            )
+        else:
+            near_txt = (
+                f"{nearest_m:.2f}m ({nearest_z.feature_id})"
+                if nearest_m is not None and nearest_z
+                else "N/A"
+            )
+            _log(
+                "ALERT",
+                f"Leg {leg_idx} local=({x_m:.1f}m, {y_m:.1f}m, alt={alt_m:.1f}m) "
+                f"-> ({q_lat:.6f}, {q_lon:.6f}) | NO zone match | nearest={near_txt}",
+            )
+
+    if ref_lat is None or ref_lon is None:
+        return SimRunResult(
+            workshop_root=workshop_root,
+            zones=zones,
+            ref_lat=None,
+            ref_lon=None,
+            nominal_waypoints=[],
+            records=[],
+            detour_history=[],
+        )
+
+    from reactive_avoidance import ReactiveGeoJsonPlanner
+
+    if cfg.planner_waypoints:
+        nominal_wps = waypoints_from_planner_dicts(
+            cfg.planner_waypoints, ref_lat=ref_lat, ref_lon=ref_lon, default_alt_m=cfg.drone_alt_m
+        )
+    else:
+        min_x, max_x, min_y, max_y = compute_zones_bbox_enu(zones, ref_lat, ref_lon)
+        nominal_wps = build_through_obstacle_waypoints(
+            min_x=min_x,
+            max_x=max_x,
+            min_y=min_y,
+            max_y=max_y,
+            margin_m=25.0,
+            drone_alt_m=cfg.drone_alt_m,
+        )
+
+    if len(nominal_wps) < 2:
+        _log("ALERT", "Fewer than 2 nominal waypoints available.")
+        return SimRunResult(
+            workshop_root=workshop_root,
+            zones=zones,
+            ref_lat=ref_lat,
+            ref_lon=ref_lon,
+            nominal_waypoints=nominal_wps,
+            records=[],
+            detour_history=[],
+        )
+
+    planner = ReactiveGeoJsonPlanner(
+        ref_lat=ref_lat,
+        ref_lon=ref_lon,
+        obstacle_height_m=cfg.obstacle_height_m,
+        orb_radius_m=cfg.orb_radius_m,
+        safety_margin_m=cfg.clearance_radius_m,
+        grid_res_m=cfg.grid_res_m,
+        side_preference=cfg.side_preference,
+        zones=zones,
+    )
+
+    _log(
+        "INFO",
+        f"Through-obstacle sim | obs_h={cfg.obstacle_height_m:.1f}m | "
+        f"drone_alt={cfg.drone_alt_m:.1f}m | orb_keepout={(cfg.orb_radius_m + cfg.clearance_radius_m):.1f}m",
+    )
+
+    wp_idx = 1
+    pos = nominal_wps[0]
+    target = nominal_wps[wp_idx]
+    records: list[SimStepRecord] = []
+
+    q_lat0, q_lon0 = local_enu_m_to_latlon(pos[0], pos[1], ref_lat, ref_lon)
+    hits0 = [z.feature_id for z in zones if point_in_zone_lonlat(q_lon0, q_lat0, z)]
+    near0, _ = nearest_zone_distance_m(q_lat0, q_lon0, zones)
+    init_orb = planner.scan_orb(pos)
+    records.append(
+        SimStepRecord(
+            step=0,
+            pos_enu=pos,
+            latlon=(q_lat0, q_lon0),
+            mode="START",
+            matched_zone_ids=hits0,
+            nearest_m=near0,
+            orb_touching_ids=list(init_orb.touching_zone_ids),
+            telemetry=TelemetrySnapshot(
+                frame_index=0, timestamp_s=0.0, lat=q_lat0, lon=q_lon0, alt_agl_m=pos[2], mode="START"
+            ),
+        )
+    )
+
+    for step in range(1, cfg.max_steps + 1):
+        seg_start_pt = nominal_wps[wp_idx - 1]
+
+        while wp_idx + 1 < len(nominal_wps):
+            tx, ty, _ = target
+            sx, sy, _ = seg_start_pt
+            seg_dx, seg_dy = tx - sx, ty - sy
+            rel_dx, rel_dy = pos[0] - tx, pos[1] - ty
+            passed_target = (rel_dx * seg_dx + rel_dy * seg_dy) > 0.0 and math.dist(
+                pos, nominal_wps[wp_idx + 1]
+            ) < math.dist(pos, target)
+            if math.dist(pos, target) <= cfg.step_m * 1.1 or passed_target:
+                wp_idx += 1
+                seg_start_pt = nominal_wps[wp_idx - 1]
+                target = nominal_wps[wp_idx]
+                planner._planned_wps.clear()
+                planner._in_detour = False
+                planner.active_detour = None
+            else:
+                break
+
+        next_pos, mode, triggered, orb_state = planner.plan_step(
+            pos=pos,
+            nominal_target=target,
+            step_m=cfg.step_m,
+            seg_start=seg_start_pt,
+        )
+
+        if triggered is not None:
+            _log(
+                "ALERT",
+                f"Step {step}: {triggered.reason} -> {mode} "
+                f"wps={[(round(w[0], 1), round(w[1], 1)) for w in triggered.detour_waypoints[:4]]} "
+                f"rejoin=({triggered.rejoin_point[0]:.1f}, {triggered.rejoin_point[1]:.1f})",
+            )
+        elif orb_state.is_touching:
+            _log(
+                "ALERT",
+                f"Step {step}: LiDAR orb touching zones={orb_state.touching_zone_ids[:5]} -> {mode} "
+                f"at ({next_pos[0]:.1f}, {next_pos[1]:.1f})",
+            )
+
+        pos = next_pos
+        q_lat, q_lon = local_enu_m_to_latlon(pos[0], pos[1], ref_lat, ref_lon)
+        hit_ids = [z.feature_id for z in zones if point_in_zone_lonlat(q_lon, q_lat, z)]
+        nearest_m, _ = nearest_zone_distance_m(q_lat, q_lon, zones)
+
+        tel = TelemetrySnapshot(
+            frame_index=step,
+            timestamp_s=float(step),
+            lat=q_lat,
+            lon=q_lon,
+            alt_agl_m=pos[2],
+            mode=mode,
+        )
+        records.append(
+            SimStepRecord(
+                step=step,
+                pos_enu=pos,
+                latlon=(q_lat, q_lon),
+                mode=mode,
+                matched_zone_ids=hit_ids,
+                nearest_m=nearest_m,
+                orb_touching_ids=list(orb_state.touching_zone_ids),
+                telemetry=tel,
+            )
+        )
+
+        if wp_idx == len(nominal_wps) - 1 and math.dist(pos, target) <= cfg.step_m * 1.1:
+            _log(
+                "INFO",
+                f"Step {step}: Reached final waypoint at ({pos[0]:.1f}, {pos[1]:.1f}, {pos[2]:.1f}m).",
+            )
+            break
+
+    result = SimRunResult(
+        workshop_root=workshop_root,
+        zones=zones,
+        ref_lat=ref_lat,
+        ref_lon=ref_lon,
+        nominal_waypoints=nominal_wps,
+        records=records,
+        detour_history=list(planner.detour_history),
+    )
+    if cfg.export_outputs:
+        result.exported_files = export_sim_outputs(result)
+        _log(
+            "INFO",
+            f"Exported simulation outputs -> {result.exported_files['telemetry_csv'].name}, "
+            f"{result.exported_files['detour_summary_json'].name}",
+        )
+    return result
+
+
+def run_module_c_simulation(
+    mission: Mapping[str, Any] | None = None,
+    waypoints: Sequence[Mapping[str, Any]] | None = None,
+    *,
+    ref_lat: float | None = None,
+    ref_lon: float | None = None,
+    geojson_rel_path: Path = Path("outputs") / "module_b_inventory.geojson",
+    drone_alt_m: float | None = None,
+    obstacle_height_m: float = 5.0,
+    orb_radius_m: float = 3.0,
+    clearance_radius_m: float = 0.5,
+    step_m: float = 1.0,
+    max_steps: int = 1200,
+    export_outputs: bool = True,
+) -> dict[str, Any]:
+    resolved_alt = float(drone_alt_m) if drone_alt_m is not None else 3.0
+    if not resolved_alt and isinstance(mission, Mapping):
+        survey = mission.get("survey") or {}
+        if survey.get("altitude_agl_m") is not None:
+            resolved_alt = float(survey["altitude_agl_m"])
+
+    cfg = MissionSimConfig(
+        geojson_rel_path=Path(geojson_rel_path),
+        origin_lat=ref_lat,
+        origin_lon=ref_lon,
+        obstacle_height_m=float(obstacle_height_m),
+        drone_alt_m=resolved_alt,
+        orb_radius_m=float(orb_radius_m),
+        clearance_radius_m=float(clearance_radius_m),
+        step_m=float(step_m),
+        max_steps=int(max_steps),
+        export_outputs=bool(export_outputs),
+        planner_waypoints=[dict(w) for w in (waypoints or [])],
+    )
+    sim_res = run_sim_test(cfg)
+
+    telemetry_rows: list[dict[str, Any]] = []
+    prev_pos = None
+    for rec in sim_res.records:
+        px, py, pz = rec.pos_enu
+        yaw_deg = 0.0
+        if prev_pos is not None:
+            dx, dy = px - prev_pos[0], py - prev_pos[1]
+            if math.hypot(dx, dy) > 1e-6:
+                yaw_deg = (math.degrees(math.atan2(dx, dy)) + 360.0) % 360.0
+        prev_pos = (px, py, pz)
+        lat, lon = rec.latlon
+        telemetry_rows.append(
+            {
+                "Frame_Index": rec.step,
+                "Timestamp_s": rec.telemetry.timestamp_s,
+                "Telemetry_Lat": lat,
+                "Telemetry_Lon": lon,
+                "True_Lat": lat,
+                "True_Lon": lon,
+                "Telemetry_Alt_AGL_m": pz,
+                "True_Alt_AGL_m": pz,
+                "Drone_Yaw_deg": yaw_deg,
+                "Drone_Pitch_deg": 0.0,
+                "Drone_Roll_deg": 0.0,
+                "Gimbal_Yaw_deg": yaw_deg,
+                "Gimbal_Pitch_deg": -90.0,
+                "Gimbal_Roll_deg": 0.0,
+                "Mode": rec.mode,
+                "Pos_X_m": px,
+                "Pos_Y_m": py,
+                "Nearest_Zone_m": rec.nearest_m,
+                "Orb_Touching_Count": len(rec.orb_touching_ids),
+            }
+        )
+
+    return {
+        "ok": len(sim_res.records) > 0,
+        "sim_result": sim_res,
+        "telemetry_rows": telemetry_rows,
+        "detour_history": sim_res.detour_history,
+        "nominal_waypoints": sim_res.nominal_waypoints,
+        "exported_files": sim_res.exported_files,
+    }
+
+
+if __name__ == "__main__":
+    run_sim_test(MissionSimConfig())

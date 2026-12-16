@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -28,9 +29,6 @@ ROOT = Path(__file__).resolve().parent.parent
 MISSIONS_DIR = ROOT / "outputs" / "saved_missions"
 
 
-# --------------------------------------------------------------------------- #
-# Saved Solar Farm Sites & Coordinate Parsing (SQLite-backed)
-# --------------------------------------------------------------------------- #
 def default_sites(telemetry_path: Optional[Path] = None) -> List[Dict[str, Any]]:
     lat0, lon0 = 2.2000, 102.2500
     if telemetry_path and telemetry_path.is_file():
@@ -81,14 +79,18 @@ def load_saved_sites(telemetry_path: Optional[Path] = None) -> List[Dict[str, An
     return base
 
 
-def save_site(name: str, lat: float, lon: float, boundary: Optional[List[List[float]]] = None,
-              note: str = "Saved by engineer") -> List[Dict[str, Any]]:
+def save_site(
+    name: str,
+    lat: float,
+    lon: float,
+    boundary: Optional[List[List[float]]] = None,
+    note: str = "Saved by engineer",
+) -> List[Dict[str, Any]]:
     MDB.upsert_site(name, lat, lon, boundary=boundary, note=note)
     return MDB.list_db_sites()
 
 
 def parse_coordinate_query(query: str, sites: Sequence[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Parse either 'lat, lon' coordinates or match a saved solar farm name."""
     q = (query or "").strip()
     if not q:
         return None
@@ -104,15 +106,10 @@ def parse_coordinate_query(query: str, sites: Sequence[Mapping[str, Any]]) -> Op
     return None
 
 
-# --------------------------------------------------------------------------- #
-# Restricted-Zone Waypoint & Route-Segment Validation (uses mod_b_edge geometry)
-# --------------------------------------------------------------------------- #
 def check_restricted_zones(
     waypoints: Sequence[Mapping[str, Any]],
     restricted_zones: Sequence[Sequence[Sequence[float]]],
 ) -> Dict[str, Any]:
-    """Check whether any waypoint lies inside OR any flight segment crosses a restricted zone polygon.
-    Delegates polygon/segment geometry strictly to module_b."""
     mod_b = mod_a.load_mod_b_module()
     if not waypoints or not restricted_zones:
         return {"ok": True, "waypoint_violations": [], "segment_violations": []}
@@ -120,7 +117,8 @@ def check_restricted_zones(
     wp_ne = [frame.to_ne(float(w["lat"]), float(w["lon"])) for w in waypoints]
     rz_polys_ne = [
         [frame.to_ne(float(p[0]), float(p[1])) for p in rz]
-        for rz in restricted_zones if len(rz) >= 3
+        for rz in restricted_zones
+        if len(rz) >= 3
     ]
     if not rz_polys_ne:
         return {"ok": True, "waypoint_violations": [], "segment_violations": []}
@@ -156,11 +154,14 @@ def check_restricted_zones(
     }
 
 
-# --------------------------------------------------------------------------- #
-# Route Preview & Validation strictly from Module B's AOI & Survey Constraints
-# --------------------------------------------------------------------------- #
-def _clip_line_to_polygon_ne(poly_ne: Sequence[Tuple[float, float]], an: float, ae: float,
-                             cn: float, ce: float, c_val: float) -> List[Tuple[float, float]]:
+def _clip_line_to_polygon_ne(
+    poly_ne: Sequence[Tuple[float, float]],
+    an: float,
+    ae: float,
+    cn: float,
+    ce: float,
+    c_val: float,
+) -> List[Tuple[float, float]]:
     a_hits: List[float] = []
     n = len(poly_ne)
     for i in range(n):
@@ -181,11 +182,32 @@ def _clip_line_to_polygon_ne(poly_ne: Sequence[Tuple[float, float]], an: float, 
     return segments
 
 
-def generate_route_from_constraints(mission: Mapping[str, Any],
-                                    restricted_zones: Optional[Sequence[Sequence[Sequence[float]]]] = None
-                                    ) -> Dict[str, Any]:
-    """Validate mission via module_b and derive preview lawnmower waypoints strictly from
-    Module B's line_spacing_m, altitude_agl_m, grid_heading_deg, and AOI polygon."""
+def _run_module_c_sim_if_available(
+    norm_mission: Mapping[str, Any],
+    waypoints: Sequence[Mapping[str, Any]],
+) -> Dict[str, Any]:
+    """Optional thin call into module_c/sim_test.py so outputs/ gets updated."""
+    mod_c_dir = ROOT / "module_c"
+    if mod_c_dir.is_dir() and str(mod_c_dir) not in sys.path:
+        sys.path.insert(0, str(mod_c_dir))
+    try:
+        import sim_test as st_sim
+
+        if hasattr(st_sim, "run_module_c_simulation"):
+            return st_sim.run_module_c_simulation(
+                mission=norm_mission,
+                waypoints=waypoints,
+                export_outputs=True,
+            )
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": False, "error": "run_module_c_simulation not found"}
+
+
+def generate_route_from_constraints(
+    mission: Mapping[str, Any],
+    restricted_zones: Optional[Sequence[Sequence[Sequence[float]]]] = None,
+) -> Dict[str, Any]:
     mod_b = mod_a.load_mod_b_module()
     plan_eval = rcp.evaluate_mission_plan(mission)
     if not plan_eval["valid"]:
@@ -235,13 +257,15 @@ def generate_route_from_constraints(mission: Mapping[str, Any],
             n_m = av * an + cv * cn
             e_m = av * ae + cv * ce
             lat, lon = frame.to_ll(n_m, e_m)
-            waypoints.append({
-                "wp_index": len(waypoints) + 1,
-                "lat": round(lat, 7),
-                "lon": round(lon, 7),
-                "altitude_m": alt_m,
-                "action": "WAYPOINT",
-            })
+            waypoints.append(
+                {
+                    "wp_index": len(waypoints) + 1,
+                    "lat": round(lat, 7),
+                    "lon": round(lon, 7),
+                    "altitude_m": alt_m,
+                    "action": "WAYPOINT",
+                }
+            )
 
     if waypoints:
         waypoints[0]["action"] = "TAKEOFF"
@@ -257,16 +281,25 @@ def generate_route_from_constraints(mission: Mapping[str, Any],
         if rz_check["segment_violations"]:
             segs_txt = ", ".join(f"WP{a}→WP{b}" for a, b in rz_check["segment_violations"][:6])
             parts.append(f"route segment(s) {segs_txt} cross a restricted zone")
-        warnings.append({
-            "level": "warning",
-            "code": "restricted_zone_violation",
-            "message": "; ".join(parts) + ". Edit waypoints or boundary before launching.",
-        })
+        warnings.append(
+            {
+                "level": "warning",
+                "code": "restricted_zone_violation",
+                "message": "; ".join(parts) + ". Edit waypoints or boundary before launching.",
+            }
+        )
 
-    metrics = compute_waypoint_metrics(waypoints, aoi_area_m2=aoi.area_m2, speed_mps=speed_mps,
-                                       constraints=constraints)
-    MDB.get_logger().info("Generated route for mission '%s': %d waypoints, %.1f m2, rz_ok=%s",
-                          norm.get("mission_id"), len(waypoints), aoi.area_m2, rz_check["ok"])
+    metrics = compute_waypoint_metrics(
+        waypoints, aoi_area_m2=aoi.area_m2, speed_mps=speed_mps, constraints=constraints
+    )
+    sim_out = _run_module_c_sim_if_available(norm, waypoints)
+    MDB.get_logger().info(
+        "Generated route for mission '%s': %d waypoints, %.1f m2, rz_ok=%s",
+        norm.get("mission_id"),
+        len(waypoints),
+        aoi.area_m2,
+        rz_check["ok"],
+    )
     return {
         "ok": True,
         "errors": [],
@@ -278,11 +311,17 @@ def generate_route_from_constraints(mission: Mapping[str, Any],
         "metrics": metrics,
         "mission": norm,
         "aoi_polygon": aoi.polygon_ll(),
+        "module_c_sim": sim_out,
     }
 
 
-def compute_waypoint_metrics(waypoints: Sequence[Mapping[str, Any]], *, aoi_area_m2: float,
-                             speed_mps: float, constraints: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+def compute_waypoint_metrics(
+    waypoints: Sequence[Mapping[str, Any]],
+    *,
+    aoi_area_m2: float,
+    speed_mps: float,
+    constraints: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
     mod_b = mod_a.load_mod_b_module()
     dist_m = 0.0
     if len(waypoints) >= 2:
@@ -305,9 +344,13 @@ def compute_waypoint_metrics(waypoints: Sequence[Mapping[str, Any]], *, aoi_area
         "estimated_duration_s": round(dist_m / speed, 1) if dist_m > 0 else 0.0,
         "estimated_image_count": est_imgs,
         "expected_coverage_pct": 100.0 if (waypoints and aoi_area_m2 > 0) else 0.0,
-        "altitude_agl_m": round(float(waypoints[0]["altitude_m"]), 2) if waypoints else sv.get("altitude_agl_m"),
+        "altitude_agl_m": round(float(waypoints[0]["altitude_m"]), 2)
+        if waypoints
+        else sv.get("altitude_agl_m"),
         "gsd_cm_px": round(float(sv["gsd_cm_px"]), 2) if sv.get("gsd_cm_px") is not None else None,
-        "line_spacing_m": round(float(sv["line_spacing_m"]), 2) if sv.get("line_spacing_m") is not None else None,
+        "line_spacing_m": round(float(sv["line_spacing_m"]), 2)
+        if sv.get("line_spacing_m") is not None
+        else None,
         "trigger_spacing_m": round(trig_sp, 2) if trig_sp is not None else None,
         "speed_mps": round(speed, 2),
         "forward_overlap": sv.get("forward_overlap"),
@@ -317,28 +360,38 @@ def compute_waypoint_metrics(waypoints: Sequence[Mapping[str, Any]], *, aoi_area
     }
 
 
-def export_qgc_plan(mission_id: str, waypoints: Sequence[Mapping[str, Any]], speed_mps: float = 3.0,
-                    restricted_zones: Optional[Sequence[Sequence[Sequence[float]]]] = None) -> Dict[str, Any]:
-    """Export waypoints & optional exclusion geofences in QGroundControl (.plan) MAVLink JSON format."""
+def export_qgc_plan(
+    mission_id: str,
+    waypoints: Sequence[Mapping[str, Any]],
+    speed_mps: float = 3.0,
+    restricted_zones: Optional[Sequence[Sequence[Sequence[float]]]] = None,
+) -> Dict[str, Any]:
     items = []
     for i, wp in enumerate(waypoints):
         cmd = 22 if i == 0 else (20 if wp.get("action") == "RTH_LAND" else 16)
-        items.append({
-            "AMSLAltAboveTerrain": None,
-            "Altitude": float(wp["altitude_m"]),
-            "AltitudeMode": 1,
-            "autoContinue": True,
-            "command": cmd,
-            "doJumpId": i + 1,
-            "frame": 3,
-            "params": [0, 0, 0, None, float(wp["lat"]), float(wp["lon"]), float(wp["altitude_m"])],
-            "type": "SimpleItem",
-        })
+        items.append(
+            {
+                "AMSLAltAboveTerrain": None,
+                "Altitude": float(wp["altitude_m"]),
+                "AltitudeMode": 1,
+                "autoContinue": True,
+                "command": cmd,
+                "doJumpId": i + 1,
+                "frame": 3,
+                "params": [0, 0, 0, None, float(wp["lat"]), float(wp["lon"]), float(wp["altitude_m"])],
+                "type": "SimpleItem",
+            }
+        )
     geo_polys = [
         {"inclusion": False, "polygon": [[float(p[0]), float(p[1])] for p in rz], "version": 1}
-        for rz in (restricted_zones or []) if len(rz) >= 3
+        for rz in (restricted_zones or [])
+        if len(rz) >= 3
     ]
-    home = [float(waypoints[0]["lat"]), float(waypoints[0]["lon"]), float(waypoints[0]["altitude_m"])] if waypoints else [0, 0, 0]
+    home = (
+        [float(waypoints[0]["lat"]), float(waypoints[0]["lon"]), float(waypoints[0]["altitude_m"])]
+        if waypoints
+        else [0, 0, 0]
+    )
     return {
         "fileType": "Plan",
         "geoFence": {"circles": [], "polygons": geo_polys, "version": 2},
@@ -359,14 +412,19 @@ def export_qgc_plan(mission_id: str, waypoints: Sequence[Mapping[str, Any]], spe
     }
 
 
-# --------------------------------------------------------------------------- #
-# SQLite-Backed Saved Mission Plans & Finding Reviews (with JSON backup)
-# --------------------------------------------------------------------------- #
-def save_mission_plan(plan: Mapping[str, Any], *, site_name: str = "", drone_id: str = "SCOUT_01",
-                      restricted_zones: Optional[Sequence[Sequence[Sequence[float]]]] = None,
-                      status: str = "READY") -> Path:
+def save_mission_plan(
+    plan: Mapping[str, Any],
+    *,
+    site_name: str = "",
+    drone_id: str = "SCOUT_01",
+    restricted_zones: Optional[Sequence[Sequence[Sequence[float]]]] = None,
+    status: str = "READY",
+) -> Path:
     mission = plan.get("mission") or {}
-    mid = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(mission.get("mission_id") or "MISSION_001")).strip("_") or "MISSION_001"
+    mid = (
+        re.sub(r"[^A-Za-z0-9_.-]+", "_", str(mission.get("mission_id") or "MISSION_001")).strip("_")
+        or "MISSION_001"
+    )
     MDB.save_mission_record(
         mid,
         site_name=site_name or mid,
@@ -380,22 +438,27 @@ def save_mission_plan(plan: Mapping[str, Any], *, site_name: str = "", drone_id:
         metrics=plan.get("metrics") or {},
         event_note=f"Saved mission plan ({len(plan.get('waypoints') or [])} waypoints)",
     )
-    # Also write portable JSON snapshot for offline sharing
     MISSIONS_DIR.mkdir(parents=True, exist_ok=True)
     path = MISSIONS_DIR / f"{mid}.json"
-    path.write_text(json.dumps({
-        "mission_id": mid,
-        "site_name": site_name or mid,
-        "drone_id": drone_id,
-        "status": status,
-        "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "mission": mission,
-        "constraints": plan.get("constraints"),
-        "waypoints": list(plan.get("waypoints") or []),
-        "metrics": plan.get("metrics") or {},
-        "aoi_polygon": plan.get("aoi_polygon") or [],
-        "restricted_zones": list(restricted_zones or []),
-    }, indent=2), encoding="utf-8")
+    path.write_text(
+        json.dumps(
+            {
+                "mission_id": mid,
+                "site_name": site_name or mid,
+                "drone_id": drone_id,
+                "status": status,
+                "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "mission": mission,
+                "constraints": plan.get("constraints"),
+                "waypoints": list(plan.get("waypoints") or []),
+                "metrics": plan.get("metrics") or {},
+                "aoi_polygon": plan.get("aoi_polygon") or [],
+                "restricted_zones": list(restricted_zones or []),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
     return path
 
 
@@ -408,6 +471,8 @@ def load_finding_reviews(mission_id: str = "DEFAULT") -> Dict[str, str]:
     return {k: v["review_status"] for k, v in raw.items()}
 
 
-def save_finding_review(catalog_id: Any, status: str, *, mission_id: str = "DEFAULT", notes: str = "") -> Dict[str, str]:
+def save_finding_review(
+    catalog_id: Any, status: str, *, mission_id: str = "DEFAULT", notes: str = ""
+) -> Dict[str, str]:
     MDB.upsert_finding_review(catalog_id, status, mission_id=mission_id, notes=notes)
     return load_finding_reviews(mission_id)
