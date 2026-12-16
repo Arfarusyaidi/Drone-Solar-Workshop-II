@@ -1,0 +1,16 @@
+{
+  "extraPaths": [
+    "module_a",
+    "module_b",
+    "module_c",
+    "module_d",
+    "pipeline",
+    "dashboard",
+    "dashboard/components",
+    "dashboard/services",
+    "dashboard/views",
+    "."
+  ],
+  "pythonVersion": "3.14",
+  "reportMissingImports": "warning"
+}

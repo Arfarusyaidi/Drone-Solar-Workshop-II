@@ -1,0 +1,632 @@
+{
+  "mission_id": "REAL_001",
+  "site_name": "UTeM Solar Farm (Recorded Flight Site)",
+  "drone_id": "SCOUT_01",
+  "status": "READY",
+  "saved_at": "2026-12-16 01:55:10",
+  "mission": {
+    "mission_id": "REAL_001",
+    "aoi": {
+      "target_lat": null,
+      "target_lon": null,
+      "area_width_m": null,
+      "area_length_m": null,
+      "grid_heading_deg": 0.0,
+      "polygon": [
+        [
+          2.313355,
+          102.31845
+        ],
+        [
+          2.313355,
+          102.31955
+        ],
+        [
+          2.314255,
+          102.31955
+        ],
+        [
+          2.314255,
+          102.31845
+        ]
+      ]
+    },
+    "survey": {
+      "altitude_m": 12.0,
+      "target_gsd_cm_px": null,
+      "forward_overlap": 0.8,
+      "side_overlap": 0.7,
+      "drone_speed_mps": 1.99,
+      "camera_fps": 0.333,
+      "exposure_s": 0.001,
+      "altitude_min_m": 5.0,
+      "altitude_max_m": 34.3,
+      "max_motion_blur_px": 0.5,
+      "min_panel_pixels": 30
+    },
+    "camera": {
+      "focal_length_mm": 10.0,
+      "sensor_width_mm": 13.2,
+      "sensor_height_mm": 13.2,
+      "image_w": 640,
+      "image_h": 640,
+      "cx": null,
+      "cy": null,
+      "image_x_across_track": true
+    },
+    "solar_array": {
+      "panel_width_m": 1.0,
+      "panel_length_m": 1.7,
+      "panel_pitch_x_m": 1.15,
+      "panel_pitch_y_m": 1.85,
+      "panel_tilt_deg": null,
+      "mount_height_m": 0.0
+    },
+    "processing": {
+      "min_scene_conf": 0.5,
+      "min_gimbal_pitch_deg": -25.0,
+      "max_detections_per_frame": 300,
+      "max_active_tracks": 3000,
+      "max_obs_per_track": 12,
+      "max_telemetry_skew_s": 0.25,
+      "min_detection_conf": 0.25
+    }
+  },
+  "constraints": {
+    "schema_version": "1.0",
+    "mission_id": "REAL_001",
+    "generated_by": "module_b_edge",
+    "generated_at": 1797357310.4180388,
+    "coordinate_system": "WGS84 (EPSG:4326)",
+    "conventions": {
+      "heading": "degrees clockwise from true north",
+      "altitude": "metres above ground level (AGL)",
+      "length_axis": "AOI length runs along grid_heading_deg; width runs across it (to the right)",
+      "polygon_order": "counter-clockwise, vertices are [lat, lon]"
+    },
+    "target": {
+      "lat": 2.3138050000000003,
+      "lon": 102.319
+    },
+    "aoi": {
+      "mode": "polygon",
+      "grid_heading_deg": 0.0,
+      "target": [
+        2.3138050000000003,
+        102.319
+      ],
+      "polygon_latlon": [
+        [
+          2.313355,
+          102.31845
+        ],
+        [
+          2.313355,
+          102.31955
+        ],
+        [
+          2.314255,
+          102.31955
+        ],
+        [
+          2.314255,
+          102.31845
+        ]
+      ],
+      "bbox": {
+        "min_lat": 2.313355,
+        "min_lon": 102.31845,
+        "max_lat": 2.314255,
+        "max_lon": 102.31955
+      },
+      "area_m2": 12176.311808161676,
+      "polygon_closed_geojson_lonlat": [
+        [
+          102.31845,
+          2.313355
+        ],
+        [
+          102.31955,
+          2.313355
+        ],
+        [
+          102.31955,
+          2.314255
+        ],
+        [
+          102.31845,
+          2.314255
+        ],
+        [
+          102.31845,
+          2.313355
+        ]
+      ]
+    },
+    "camera": {
+      "focal_length_mm": 10.0,
+      "sensor_width_mm": 13.2,
+      "sensor_height_mm": 13.2,
+      "image_w": 640,
+      "image_h": 640,
+      "cx": 320.0,
+      "cy": 320.0
+    },
+    "survey": {
+      "altitude_agl_m": 12.0,
+      "gsd_cm_px": 2.4749999999999996,
+      "gsd_x_cm_px": 2.4749999999999996,
+      "gsd_y_cm_px": 2.4749999999999996,
+      "footprint_across_m": 15.839999999999998,
+      "footprint_along_m": 15.839999999999998,
+      "forward_overlap": 0.8,
+      "side_overlap": 0.7,
+      "line_spacing_m": 4.752,
+      "trigger_spacing_m": 3.167999999999999,
+      "max_speed_for_forward_overlap_mps": 1.0549439999999997,
+      "max_speed_for_motion_blur_mps": 12.374999999999998,
+      "configured_speed_mps": 1.99,
+      "configured_fps": 0.333,
+      "actual_forward_overlap_at_configured_speed": 0.6227287893954561,
+      "motion_blur_px_at_configured_speed": 0.08040404040404041,
+      "frames_in_view_per_object": 2.650613065326633,
+      "estimate": {
+        "flight_lines": 24,
+        "distance_m": 2497.7394497156206,
+        "duration_s": 1255.1454521184023,
+        "images_at_configured_fps": 417.963435555428,
+        "images_at_trigger_spacing": 788.4278566021533
+      }
+    },
+    "panel_visibility": {
+      "min_side_px": 40.40404040404041,
+      "panel_px": [
+        40.40404040404041,
+        68.68686868686869
+      ]
+    },
+    "solar_array": {
+      "panel_width_m": 1.0,
+      "panel_length_m": 1.7,
+      "panel_pitch_x_m": 1.15,
+      "panel_pitch_y_m": 1.85,
+      "panel_tilt_deg": null,
+      "mount_height_m": 0.0
+    },
+    "gates": {
+      "min_gimbal_pitch_deg": -25.0,
+      "min_scene_conf": 0.5,
+      "note": "frames with gimbal pitch above the limit (camera near the horizon) are ignored"
+    },
+    "validation": {
+      "ok": true,
+      "errors": [],
+      "warnings": [
+        {
+          "level": "warning",
+          "code": "speed_overlap",
+          "message": "at 1.99 m/s and 0.333 fps the forward overlap is 0.62, below the requested 0.80; maximum speed for the requested overlap is 1.05 m/s"
+        },
+        {
+          "level": "warning",
+          "code": "tracking_frames",
+          "message": "an object stays in view for only 2.7 frames; tracking needs at least 4"
+        }
+      ]
+    },
+    "assumptions": [
+      "nadir-looking camera for the footprint maths",
+      "flat ground (no terrain model)",
+      "image X side across the flight direction unless camera.image_x_across_track=false",
+      "route planning and flight execution belong to Module C"
+    ]
+  },
+  "waypoints": [
+    {
+      "wp_index": 1,
+      "lat": 2.313355,
+      "lon": 102.3184712,
+      "altitude_m": 12.0,
+      "action": "TAKEOFF"
+    },
+    {
+      "wp_index": 2,
+      "lat": 2.314255,
+      "lon": 102.3184712,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 3,
+      "lat": 2.314255,
+      "lon": 102.3185135,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 4,
+      "lat": 2.313355,
+      "lon": 102.3185135,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 5,
+      "lat": 2.313355,
+      "lon": 102.3185558,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 6,
+      "lat": 2.314255,
+      "lon": 102.3185558,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 7,
+      "lat": 2.314255,
+      "lon": 102.3185981,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 8,
+      "lat": 2.313355,
+      "lon": 102.3185981,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 9,
+      "lat": 2.313355,
+      "lon": 102.3186404,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 10,
+      "lat": 2.314255,
+      "lon": 102.3186404,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 11,
+      "lat": 2.314255,
+      "lon": 102.3186827,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 12,
+      "lat": 2.313355,
+      "lon": 102.3186827,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 13,
+      "lat": 2.313355,
+      "lon": 102.318725,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 14,
+      "lat": 2.314255,
+      "lon": 102.318725,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 15,
+      "lat": 2.314255,
+      "lon": 102.3187673,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 16,
+      "lat": 2.313355,
+      "lon": 102.3187673,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 17,
+      "lat": 2.313355,
+      "lon": 102.3188096,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 18,
+      "lat": 2.314255,
+      "lon": 102.3188096,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 19,
+      "lat": 2.314255,
+      "lon": 102.3188519,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 20,
+      "lat": 2.313355,
+      "lon": 102.3188519,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 21,
+      "lat": 2.313355,
+      "lon": 102.3188942,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 22,
+      "lat": 2.314255,
+      "lon": 102.3188942,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 23,
+      "lat": 2.314255,
+      "lon": 102.3189365,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 24,
+      "lat": 2.313355,
+      "lon": 102.3189365,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 25,
+      "lat": 2.313355,
+      "lon": 102.3189788,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 26,
+      "lat": 2.314255,
+      "lon": 102.3189788,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 27,
+      "lat": 2.314255,
+      "lon": 102.3190212,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 28,
+      "lat": 2.313355,
+      "lon": 102.3190212,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 29,
+      "lat": 2.313355,
+      "lon": 102.3190635,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 30,
+      "lat": 2.314255,
+      "lon": 102.3190635,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 31,
+      "lat": 2.314255,
+      "lon": 102.3191058,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 32,
+      "lat": 2.313355,
+      "lon": 102.3191058,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 33,
+      "lat": 2.313355,
+      "lon": 102.3191481,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 34,
+      "lat": 2.314255,
+      "lon": 102.3191481,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 35,
+      "lat": 2.314255,
+      "lon": 102.3191904,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 36,
+      "lat": 2.313355,
+      "lon": 102.3191904,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 37,
+      "lat": 2.313355,
+      "lon": 102.3192327,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 38,
+      "lat": 2.314255,
+      "lon": 102.3192327,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 39,
+      "lat": 2.314255,
+      "lon": 102.319275,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 40,
+      "lat": 2.313355,
+      "lon": 102.319275,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 41,
+      "lat": 2.313355,
+      "lon": 102.3193173,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 42,
+      "lat": 2.314255,
+      "lon": 102.3193173,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 43,
+      "lat": 2.314255,
+      "lon": 102.3193596,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 44,
+      "lat": 2.313355,
+      "lon": 102.3193596,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 45,
+      "lat": 2.313355,
+      "lon": 102.3194019,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 46,
+      "lat": 2.314255,
+      "lon": 102.3194019,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 47,
+      "lat": 2.314255,
+      "lon": 102.3194442,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 48,
+      "lat": 2.313355,
+      "lon": 102.3194442,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 49,
+      "lat": 2.313355,
+      "lon": 102.3194865,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 50,
+      "lat": 2.314255,
+      "lon": 102.3194865,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 51,
+      "lat": 2.314255,
+      "lon": 102.3195288,
+      "altitude_m": 12.0,
+      "action": "WAYPOINT"
+    },
+    {
+      "wp_index": 52,
+      "lat": 2.313355,
+      "lon": 102.3195288,
+      "altitude_m": 12.0,
+      "action": "RTH_LAND"
+    }
+  ],
+  "metrics": {
+    "survey_area_m2": 12176.3,
+    "estimated_route_distance_m": 2705.1,
+    "waypoint_count": 52,
+    "estimated_duration_s": 1359.4,
+    "estimated_image_count": 855,
+    "expected_coverage_pct": 100.0,
+    "altitude_agl_m": 12.0,
+    "gsd_cm_px": 2.47,
+    "line_spacing_m": 4.75,
+    "trigger_spacing_m": 3.17,
+    "speed_mps": 1.99,
+    "forward_overlap": 0.8,
+    "side_overlap": 0.7,
+    "takeoff": [
+      2.313355,
+      102.3184712
+    ],
+    "rth": [
+      2.313355,
+      102.3195288
+    ]
+  },
+  "aoi_polygon": [
+    [
+      2.313355,
+      102.31845
+    ],
+    [
+      2.313355,
+      102.31955
+    ],
+    [
+      2.314255,
+      102.31955
+    ],
+    [
+      2.314255,
+      102.31845
+    ]
+  ],
+  "restricted_zones": []
+}

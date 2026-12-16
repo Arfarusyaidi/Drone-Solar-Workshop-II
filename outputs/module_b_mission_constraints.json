@@ -1,0 +1,149 @@
+{
+  "schema_version": "1.0",
+  "mission_id": "REAL_001",
+  "generated_by": "module_b_edge",
+  "generated_at": 1797315387.4576936,
+  "coordinate_system": "WGS84 (EPSG:4326)",
+  "conventions": {
+    "heading": "degrees clockwise from true north",
+    "altitude": "metres above ground level (AGL)",
+    "length_axis": "AOI length runs along grid_heading_deg; width runs across it (to the right)",
+    "polygon_order": "counter-clockwise, vertices are [lat, lon]"
+  },
+  "target": {
+    "lat": 2.313804175,
+    "lon": 102.31899981000001
+  },
+  "aoi": {
+    "mode": "centre",
+    "grid_heading_deg": 0.0,
+    "target": [
+      2.313804175,
+      102.31899981000001
+    ],
+    "polygon_latlon": [
+      [
+        2.3133117538793937,
+        102.31936167495873
+      ],
+      [
+        2.3142965961206063,
+        102.31936167495873
+      ],
+      [
+        2.3142965961206063,
+        102.31863794504129
+      ],
+      [
+        2.3133117538793937,
+        102.31863794504129
+      ]
+    ],
+    "bbox": {
+      "min_lat": 2.3133117538793937,
+      "min_lon": 102.31863794504129,
+      "max_lat": 2.3142965961206063,
+      "max_lon": 102.31936167495873
+    },
+    "area_m2": 8766.45,
+    "polygon_closed_geojson_lonlat": [
+      [
+        102.31936167495873,
+        2.3133117538793937
+      ],
+      [
+        102.31936167495873,
+        2.3142965961206063
+      ],
+      [
+        102.31863794504129,
+        2.3142965961206063
+      ],
+      [
+        102.31863794504129,
+        2.3133117538793937
+      ],
+      [
+        102.31936167495873,
+        2.3133117538793937
+      ]
+    ]
+  },
+  "camera": {
+    "focal_length_mm": 10.0,
+    "sensor_width_mm": 13.2,
+    "sensor_height_mm": 13.2,
+    "image_w": 640,
+    "image_h": 640,
+    "cx": 320.0,
+    "cy": 320.0
+  },
+  "survey": {
+    "altitude_agl_m": 12.0,
+    "gsd_cm_px": 2.4749999999999996,
+    "gsd_x_cm_px": 2.4749999999999996,
+    "gsd_y_cm_px": 2.4749999999999996,
+    "footprint_across_m": 15.839999999999998,
+    "footprint_along_m": 15.839999999999998,
+    "forward_overlap": 0.8,
+    "side_overlap": 0.7,
+    "line_spacing_m": 4.752,
+    "trigger_spacing_m": 3.167999999999999,
+    "max_speed_for_forward_overlap_mps": 1.0549439999999997,
+    "max_speed_for_motion_blur_mps": 12.374999999999998,
+    "configured_speed_mps": 1.99,
+    "configured_fps": 0.333,
+    "actual_forward_overlap_at_configured_speed": 0.6227287893954561,
+    "motion_blur_px_at_configured_speed": 0.08040404040404041,
+    "frames_in_view_per_object": 2.650613065326633,
+    "estimate": {
+      "flight_lines": 15,
+      "distance_m": 1700.028,
+      "duration_s": 854.2854271356784,
+      "images_at_configured_fps": 284.47704723618097,
+      "images_at_trigger_spacing": 536.6250000000002
+    }
+  },
+  "panel_visibility": {
+    "min_side_px": 40.40404040404041,
+    "panel_px": [
+      40.40404040404041,
+      68.68686868686869
+    ]
+  },
+  "solar_array": {
+    "panel_width_m": 1.0,
+    "panel_length_m": 1.7,
+    "panel_pitch_x_m": 1.15,
+    "panel_pitch_y_m": 1.85,
+    "panel_tilt_deg": null,
+    "mount_height_m": 0.0
+  },
+  "gates": {
+    "min_gimbal_pitch_deg": -25.0,
+    "min_scene_conf": 0.5,
+    "note": "frames with gimbal pitch above the limit (camera near the horizon) are ignored"
+  },
+  "validation": {
+    "ok": true,
+    "errors": [],
+    "warnings": [
+      {
+        "level": "warning",
+        "code": "speed_overlap",
+        "message": "at 1.99 m/s and 0.333 fps the forward overlap is 0.62, below the requested 0.80; maximum speed for the requested overlap is 1.05 m/s"
+      },
+      {
+        "level": "warning",
+        "code": "tracking_frames",
+        "message": "an object stays in view for only 2.7 frames; tracking needs at least 4"
+      }
+    ]
+  },
+  "assumptions": [
+    "nadir-looking camera for the footprint maths",
+    "flat ground (no terrain model)",
+    "image X side across the flight direction unless camera.image_x_across_track=false",
+    "route planning and flight execution belong to Module C"
+  ]
+}

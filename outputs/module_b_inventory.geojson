@@ -1,0 +1,2262 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "id": 1,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31904373395696,
+       2.3137049092883126
+      ],
+      [
+       102.31905332128584,
+       2.3137049026349747
+      ],
+      [
+       102.31905389177749,
+       2.313711888595374
+      ],
+      [
+       102.31904420179895,
+       2.313711899880799
+      ],
+      [
+       102.31904373395696,
+       2.3137049092883126
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 1,
+    "label": "Panel #1",
+    "track_id": 1,
+    "merged_track_ids": [
+     1
+    ],
+    "a_panel_id_candidates": [
+     "P001"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.8969,
+    "mean_confidence": 0.8969,
+    "verification_state": "tentative",
+    "log_odds": 0.23245079734445706,
+    "independent_views": 2,
+    "latitude": 2.3137083814314017,
+    "longitude": 102.31904878738219,
+    "raw_latitude": 2.3137083814314017,
+    "raw_longitude": 102.31904878738219,
+    "relative_sigma_m": 2.282697285428561,
+    "position_sigma_m": 2.7314294603564124,
+    "width_m": 1.0778106257971207,
+    "length_m": 0.774741961170872,
+    "area_m2": 0.8350251180008662,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 0,
+    "last_frame": 0,
+    "first_timestamp": 1700000000.0,
+    "last_timestamp": 1700000000.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 2,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31905765086047,
+       2.3137022891109504
+      ],
+      [
+       102.31906604773222,
+       2.3137022847609146
+      ],
+      [
+       102.3190666779096,
+       2.3137084851975596
+      ],
+      [
+       102.31905820099689,
+       2.313708493133354
+      ],
+      [
+       102.31905765086047,
+       2.3137022891109504
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 2,
+    "label": "Panel #2",
+    "track_id": 2,
+    "merged_track_ids": [
+     2
+    ],
+    "a_panel_id_candidates": [
+     "P002"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.828,
+    "mean_confidence": 0.828,
+    "verification_state": "tentative",
+    "log_odds": 0.02637536870308932,
+    "independent_views": 2,
+    "latitude": 2.3137053732779704,
+    "longitude": 102.31906214416875,
+    "raw_latitude": 2.3137053732779704,
+    "raw_longitude": 102.31906214416875,
+    "relative_sigma_m": 2.3342027911502914,
+    "position_sigma_m": 2.774617571885144,
+    "width_m": 0.9428818019738677,
+    "length_m": 0.6887401773144094,
+    "area_m2": 0.6494005794780116,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 0,
+    "last_frame": 0,
+    "first_timestamp": 1700000000.0,
+    "last_timestamp": 1700000000.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 3,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31905465199486,
+       2.313729901191585
+      ],
+      [
+       102.31907074223695,
+       2.313729862924229
+      ],
+      [
+       102.31907161074535,
+       2.31373817920974
+      ],
+      [
+       102.31905532314927,
+       2.313738227085182
+      ],
+      [
+       102.31905465199486,
+       2.313729901191585
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 3,
+    "label": "Panel #3",
+    "track_id": 3,
+    "merged_track_ids": [
+     3
+    ],
+    "a_panel_id_candidates": [
+     "P003"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.8168,
+    "mean_confidence": 0.8168,
+    "verification_state": "tentative",
+    "log_odds": -0.010631418260896808,
+    "independent_views": 2,
+    "latitude": 2.313734017123034,
+    "longitude": 102.31906308409216,
+    "raw_latitude": 2.313734017123034,
+    "raw_longitude": 102.31906308409216,
+    "relative_sigma_m": 2.441255372564438,
+    "position_sigma_m": 2.865262255723677,
+    "width_m": 1.8116662739389902,
+    "length_m": 0.9236664099921542,
+    "area_m2": 1.6733752833530897,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 0,
+    "last_frame": 0,
+    "first_timestamp": 1700000000.0,
+    "last_timestamp": 1700000000.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 4,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31904524232797,
+       2.3137345857330667
+      ],
+      [
+       102.31905001719126,
+       2.313734572878146
+      ],
+      [
+       102.31905049910868,
+       2.3137411525729332
+      ],
+      [
+       102.31904567819976,
+       2.3137411676887636
+      ],
+      [
+       102.31904524232797,
+       2.3137345857330667
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 4,
+    "label": "Panel #4",
+    "track_id": 4,
+    "merged_track_ids": [
+     4
+    ],
+    "a_panel_id_candidates": [
+     "P004"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.8429,
+    "mean_confidence": 0.8429,
+    "verification_state": "tentative",
+    "log_odds": 0.055583046670067304,
+    "independent_views": 2,
+    "latitude": 2.313737853877103,
+    "longitude": 102.31904785848991,
+    "raw_latitude": 2.313737853877103,
+    "raw_longitude": 102.31904785848991,
+    "relative_sigma_m": 2.3941089823188864,
+    "position_sigma_m": 2.8252004918624753,
+    "width_m": 0.5362291153914474,
+    "length_m": 0.7294198772252289,
+    "area_m2": 0.39113617551342267,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 0,
+    "last_frame": 0,
+    "first_timestamp": 1700000000.0,
+    "last_timestamp": 1700000000.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 5,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31903144398568,
+       2.3136830066016443
+      ],
+      [
+       102.31904050247275,
+       2.3136830136670588
+      ],
+      [
+       102.31904087722339,
+       2.313688858630954
+      ],
+      [
+       102.31903173469323,
+       2.313688855096804
+      ],
+      [
+       102.31903144398568,
+       2.3136830066016443
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 5,
+    "label": "Panel #5",
+    "track_id": 5,
+    "merged_track_ids": [
+     5
+    ],
+    "a_panel_id_candidates": [
+     "P005"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.7409,
+    "mean_confidence": 0.7409,
+    "verification_state": "tentative",
+    "log_odds": -0.13778570850188715,
+    "independent_views": 2,
+    "latitude": 2.3136859199685804,
+    "longitude": 102.31903614021692,
+    "raw_latitude": 2.3136859199685804,
+    "raw_longitude": 102.31903614021692,
+    "relative_sigma_m": 2.1955374715111486,
+    "position_sigma_m": 2.6590195164401424,
+    "width_m": 1.0169176577234664,
+    "length_m": 0.647511577797595,
+    "area_m2": 0.6584659570427565,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 0,
+    "last_frame": 0,
+    "first_timestamp": 1700000000.0,
+    "last_timestamp": 1700000000.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 6,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.3190525814795,
+       2.3137070555212698
+      ],
+      [
+       102.31905715811986,
+       2.313707051681622
+      ],
+      [
+       102.31905890568457,
+       2.3137270759863267
+      ],
+      [
+       102.319054189146,
+       2.313727086308833
+      ],
+      [
+       102.3190525814795,
+       2.3137070555212698
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 6,
+    "label": "Panel #6",
+    "track_id": 6,
+    "merged_track_ids": [
+     6
+    ],
+    "a_panel_id_candidates": [
+     "P006"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.6468,
+    "mean_confidence": 0.6468,
+    "verification_state": "tentative",
+    "log_odds": -0.29752481530832187,
+    "independent_views": 2,
+    "latitude": 2.313716916062207,
+    "longitude": 102.3190556962964,
+    "raw_latitude": 2.313716916062207,
+    "raw_longitude": 102.3190556962964,
+    "relative_sigma_m": 2.338143948010559,
+    "position_sigma_m": 2.777933966389123,
+    "width_m": 0.5246187065155143,
+    "length_m": 2.222132764420655,
+    "area_m2": 1.165772416576108,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 0,
+    "last_frame": 0,
+    "first_timestamp": 1700000000.0,
+    "last_timestamp": 1700000000.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 7,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31899818834012,
+       2.313769355891087
+      ],
+      [
+       102.31900222839468,
+       2.313769335620342
+      ],
+      [
+       102.3190022358112,
+       2.3137719448868195
+      ],
+      [
+       102.3189981810107,
+       2.3137719659418776
+      ],
+      [
+       102.31899818834012,
+       2.313769355891087
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 7,
+    "label": "Panel #7",
+    "track_id": 7,
+    "merged_track_ids": [
+     7
+    ],
+    "a_panel_id_candidates": [
+     "P007"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.5902,
+    "mean_confidence": 0.5902,
+    "verification_state": "tentative",
+    "log_odds": -0.8822881324570468,
+    "independent_views": 3,
+    "latitude": 2.3137706482066935,
+    "longitude": 102.31900020866405,
+    "raw_latitude": 2.3137706482066935,
+    "raw_longitude": 102.31900020866405,
+    "relative_sigma_m": 2.507655892823442,
+    "position_sigma_m": 2.9220434762015666,
+    "width_m": 0.45101878571161036,
+    "length_m": 0.28861035112836647,
+    "area_m2": 0.13016869010971735,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 0,
+    "last_frame": 0,
+    "first_timestamp": 1700000000.0,
+    "last_timestamp": 1700000000.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 8,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31899795478611,
+       2.3137633401424207
+      ],
+      [
+       102.3190027119036,
+       2.3137633181949835
+      ],
+      [
+       102.31900274044277,
+       2.313771360796138
+      ],
+      [
+       102.31899792935126,
+       2.3137713855905084
+      ],
+      [
+       102.31899795478611,
+       2.3137633401424207
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 8,
+    "label": "Panel #8",
+    "track_id": 8,
+    "merged_track_ids": [
+     8
+    ],
+    "a_panel_id_candidates": [
+     "P008"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.691,
+    "mean_confidence": 0.691,
+    "verification_state": "tentative",
+    "log_odds": -0.7389524425579646,
+    "independent_views": 3,
+    "latitude": 2.313767328490851,
+    "longitude": 102.31900033450064,
+    "raw_latitude": 2.313767328490851,
+    "raw_longitude": 102.31900033450064,
+    "relative_sigma_m": 2.4838702132276085,
+    "position_sigma_m": 2.9016566365025627,
+    "width_m": 0.5351415499522795,
+    "length_m": 0.889638655099618,
+    "area_m2": 0.476082608787471,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 0,
+    "last_frame": 0,
+    "first_timestamp": 1700000000.0,
+    "last_timestamp": 1700000000.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 9,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31899794214044,
+       2.31376734017052
+      ],
+      [
+       102.31900247438233,
+       2.3137673180437996
+      ],
+      [
+       102.31900248823354,
+       2.313771652718141
+      ],
+      [
+       102.31899792843218,
+       2.313771676306436
+      ],
+      [
+       102.31899794214044,
+       2.31376734017052
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 9,
+    "label": "Panel #9",
+    "track_id": 9,
+    "merged_track_ids": [
+     9
+    ],
+    "a_panel_id_candidates": [
+     "P009"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.5673,
+    "mean_confidence": 0.5673,
+    "verification_state": "tentative",
+    "log_odds": -0.912443298986802,
+    "independent_views": 3,
+    "latitude": 2.313769490237316,
+    "longitude": 102.31900020864383,
+    "raw_latitude": 2.313769490237316,
+    "raw_longitude": 102.31900020864383,
+    "relative_sigma_m": 2.4992829799185725,
+    "position_sigma_m": 2.9148611311193986,
+    "width_m": 0.5071903955058154,
+    "length_m": 0.47947536083600256,
+    "area_m2": 0.24318529789770565,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 0,
+    "last_frame": 0,
+    "first_timestamp": 1700000000.0,
+    "last_timestamp": 1700000000.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 10,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31899540565837,
+       2.31376994832201
+      ],
+      [
+       102.31899692272758,
+       2.31376994065131
+      ],
+      [
+       102.31899691076741,
+       2.3137725551800754
+      ],
+      [
+       102.3189953881535,
+       2.313772563145977
+      ],
+      [
+       102.31899540565837,
+       2.31376994832201
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 10,
+    "label": "Panel #10",
+    "track_id": 10,
+    "merged_track_ids": [
+     10
+    ],
+    "a_panel_id_candidates": [
+     "P010"
+    ],
+    "object_kind": "panel",
+    "class_id": 0,
+    "class_name": "solar_panel",
+    "panel_condition": "normal",
+    "severity": 0,
+    "confidence": 0.25,
+    "mean_confidence": 0.25,
+    "verification_state": "tentative",
+    "log_odds": -1.3541163021718223,
+    "independent_views": 3,
+    "latitude": 2.313771249440561,
+    "longitude": 102.3189961568789,
+    "raw_latitude": 2.313771249440561,
+    "raw_longitude": 102.3189961568789,
+    "relative_sigma_m": 2.5126254718846,
+    "position_sigma_m": 2.926309409813547,
+    "width_m": 0.1693616295417036,
+    "length_m": 0.2891435546175905,
+    "area_m2": 0.048969823581515706,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 0,
+    "last_frame": 0,
+    "first_timestamp": 1700000000.0,
+    "last_timestamp": 1700000000.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 11,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31900503434912,
+       2.3136903185079207
+      ],
+      [
+       102.31900957998542,
+       2.313690271290027
+      ],
+      [
+       102.31900973833129,
+       2.3136974883951207
+      ],
+      [
+       102.31900513740862,
+       2.3136975350978077
+      ],
+      [
+       102.31900503434912,
+       2.3136903185079207
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 11,
+    "label": "Panel #11",
+    "track_id": 11,
+    "merged_track_ids": [
+     11
+    ],
+    "a_panel_id_candidates": [
+     "P001"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.7725,
+    "mean_confidence": 0.7725,
+    "verification_state": "tentative",
+    "log_odds": 0.42255847591433404,
+    "independent_views": 1,
+    "latitude": 2.313693881521104,
+    "longitude": 102.31900737195221,
+    "raw_latitude": 2.313693881521104,
+    "raw_longitude": 102.31900737195221,
+    "relative_sigma_m": 2.182750112473014,
+    "position_sigma_m": 2.6484708896835087,
+    "width_m": 0.511783640550257,
+    "length_m": 0.7980645934343729,
+    "area_m2": 0.4084364030221041,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 6,
+    "last_frame": 6,
+    "first_timestamp": 1700000003.0,
+    "last_timestamp": 1700000003.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 12,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31899740151492,
+       2.313696825088139
+      ],
+      [
+       102.31900241164047,
+       2.3136967741020995
+      ],
+      [
+       102.31900249937826,
+       2.3137057668312417
+      ],
+      [
+       102.31899741416683,
+       2.3137058170808
+      ],
+      [
+       102.31899740151492,
+       2.313696825088139
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 12,
+    "label": "Panel #12",
+    "track_id": 12,
+    "merged_track_ids": [
+     12
+    ],
+    "a_panel_id_candidates": [
+     "P002"
+    ],
+    "object_kind": "panel",
+    "class_id": 0,
+    "class_name": "solar_panel",
+    "panel_condition": "normal",
+    "severity": 0,
+    "confidence": 0.25,
+    "mean_confidence": 0.25,
+    "verification_state": "tentative",
+    "log_odds": -0.3812476157522542,
+    "independent_views": 1,
+    "latitude": 2.3137012623402176,
+    "longitude": 102.31899993127946,
+    "raw_latitude": 2.3137012623402176,
+    "raw_longitude": 102.31899993127946,
+    "relative_sigma_m": 2.1633714900548426,
+    "position_sigma_m": 2.6325227831838625,
+    "width_m": 0.565651993772448,
+    "length_m": 0.9943003463840016,
+    "area_m2": 0.5624279733407461,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 6,
+    "last_frame": 6,
+    "first_timestamp": 1700000003.0,
+    "last_timestamp": 1700000003.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 13,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.3189757678636,
+       2.3137335707965434
+      ],
+      [
+       102.31898948340742,
+       2.3137334476707045
+      ],
+      [
+       102.31898933258,
+       2.313747024185423
+      ],
+      [
+       102.318975324795,
+       2.313747143692747
+      ],
+      [
+       102.3189757678636,
+       2.3137335707965434
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 13,
+    "label": "Panel #13",
+    "track_id": 13,
+    "merged_track_ids": [
+     13
+    ],
+    "a_panel_id_candidates": [
+     "P005"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.9237,
+    "mean_confidence": 0.9237,
+    "verification_state": "tentative",
+    "log_odds": 0.866488260493137,
+    "independent_views": 1,
+    "latitude": 2.3137402250192465,
+    "longitude": 102.31898247715036,
+    "raw_latitude": 2.3137402250192465,
+    "raw_longitude": 102.31898247715036,
+    "relative_sigma_m": 2.1571151674966393,
+    "position_sigma_m": 2.6273838405996286,
+    "width_m": 1.5581326981715196,
+    "length_m": 1.5016466423049737,
+    "area_m2": 2.3397647344748513,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 6,
+    "last_frame": 6,
+    "first_timestamp": 1700000003.0,
+    "last_timestamp": 1700000003.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 14,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31899891602991,
+       2.3137107093495355
+      ],
+      [
+       102.31900169277176,
+       2.313710682358268
+      ],
+      [
+       102.31900171528272,
+       2.3137133735588282
+      ],
+      [
+       102.31899892636865,
+       2.3137134004221247
+      ],
+      [
+       102.31899891602991,
+       2.3137107093495355
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 14,
+    "label": "Panel #14",
+    "track_id": 14,
+    "merged_track_ids": [
+     14
+    ],
+    "a_panel_id_candidates": [
+     "P007"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.7192,
+    "mean_confidence": 0.7192,
+    "verification_state": "tentative",
+    "log_odds": 0.3276264992641179,
+    "independent_views": 1,
+    "latitude": 2.3137120384803755,
+    "longitude": 102.31900031253177,
+    "raw_latitude": 2.3137120384803755,
+    "raw_longitude": 102.31900031253177,
+    "relative_sigma_m": 2.1445881765262373,
+    "position_sigma_m": 2.6171087953877903,
+    "width_m": 0.3102232896742148,
+    "length_m": 0.2975704950947195,
+    "area_m2": 0.09231329789826868,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 6,
+    "last_frame": 6,
+    "first_timestamp": 1700000003.0,
+    "last_timestamp": 1700000003.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 15,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31902836362494,
+       2.313726295864235
+      ],
+      [
+       102.31903121758727,
+       2.3137262696074394
+      ],
+      [
+       102.31903167762688,
+       2.313734625533369
+      ],
+      [
+       102.31902878574459,
+       2.3137346513465293
+      ],
+      [
+       102.31902836362494,
+       2.313726295864235
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 15,
+    "label": "Panel #15",
+    "track_id": 15,
+    "merged_track_ids": [
+     15
+    ],
+    "a_panel_id_candidates": [
+     "P008"
+    ],
+    "object_kind": "panel",
+    "class_id": 0,
+    "class_name": "solar_panel",
+    "panel_condition": "normal",
+    "severity": 0,
+    "confidence": 0.25,
+    "mean_confidence": 0.25,
+    "verification_state": "tentative",
+    "log_odds": -0.38087650930241806,
+    "independent_views": 1,
+    "latitude": 2.3137304330467794,
+    "longitude": 102.31903000962441,
+    "raw_latitude": 2.3137304330467794,
+    "raw_longitude": 102.31903000962441,
+    "relative_sigma_m": 2.168148641920481,
+    "position_sigma_m": 2.6364499869069444,
+    "width_m": 0.32167481800783493,
+    "length_m": 0.9251087747485738,
+    "area_m2": 0.2975841967546986,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 6,
+    "last_frame": 6,
+    "first_timestamp": 1700000003.0,
+    "last_timestamp": 1700000003.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 16,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31896817560417,
+       2.3137648906357295
+      ],
+      [
+       102.31897748896832,
+       2.313764819045513
+      ],
+      [
+       102.31897681956055,
+       2.313786135079638
+      ],
+      [
+       102.31896715678593,
+       2.313786198886399
+      ],
+      [
+       102.31896817560417,
+       2.3137648906357295
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 16,
+    "label": "Panel #16",
+    "track_id": 16,
+    "merged_track_ids": [
+     16
+    ],
+    "a_panel_id_candidates": [
+     "P001"
+    ],
+    "object_kind": "panel",
+    "class_id": 0,
+    "class_name": "solar_panel",
+    "panel_condition": "normal",
+    "severity": 0,
+    "confidence": 0.25,
+    "mean_confidence": 0.25,
+    "verification_state": "tentative",
+    "log_odds": -0.38108122660629706,
+    "independent_views": 1,
+    "latitude": 2.3137753144795243,
+    "longitude": 102.31897241686609,
+    "raw_latitude": 2.3137753144795243,
+    "raw_longitude": 102.31897241686609,
+    "relative_sigma_m": 2.165513372038791,
+    "position_sigma_m": 2.6342832354321386,
+    "width_m": 1.074807187001214,
+    "length_m": 2.3589065436111762,
+    "area_m2": 2.5353697065374847,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 12,
+    "last_frame": 12,
+    "first_timestamp": 1700000006.0,
+    "last_timestamp": 1700000006.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 17,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.3189638899871,
+       2.3138026383671804
+      ],
+      [
+       102.31896975625901,
+       2.3138026045299096
+      ],
+      [
+       102.31896921776229,
+       2.313815358638886
+      ],
+      [
+       102.31896322805298,
+       2.313815389303678
+      ],
+      [
+       102.3189638899871,
+       2.3138026383671804
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 17,
+    "label": "Panel #17",
+    "track_id": 17,
+    "merged_track_ids": [
+     17
+    ],
+    "a_panel_id_candidates": [
+     "P002"
+    ],
+    "object_kind": "panel",
+    "class_id": 0,
+    "class_name": "solar_panel",
+    "panel_condition": "normal",
+    "severity": 0,
+    "confidence": 0.25,
+    "mean_confidence": 0.25,
+    "verification_state": "tentative",
+    "log_odds": -0.3778512484282899,
+    "independent_views": 1,
+    "latitude": 2.313808931229187,
+    "longitude": 102.31896652569763,
+    "raw_latitude": 2.313808931229187,
+    "raw_longitude": 102.31896652569763,
+    "relative_sigma_m": 2.2070919980256236,
+    "position_sigma_m": 2.66856798447196,
+    "width_m": 0.6662400333172491,
+    "length_m": 1.4118696984497867,
+    "area_m2": 0.9406441149348004,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 12,
+    "last_frame": 12,
+    "first_timestamp": 1700000006.0,
+    "last_timestamp": 1700000006.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 18,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31895774390512,
+       2.313830222895695
+      ],
+      [
+       102.31896293071263,
+       2.3138302002494706
+      ],
+      [
+       102.31896263043753,
+       2.3138360687389343
+      ],
+      [
+       102.31895739561632,
+       2.313836090032151
+      ],
+      [
+       102.31895774390512,
+       2.313830222895695
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 18,
+    "label": "Panel #18",
+    "track_id": 18,
+    "merged_track_ids": [
+     18
+    ],
+    "a_panel_id_candidates": [
+     "P003"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.8798,
+    "mean_confidence": 0.8798,
+    "verification_state": "tentative",
+    "log_odds": 0.671415284114401,
+    "independent_views": 1,
+    "latitude": 2.3138331319394547,
+    "longitude": 102.31896017557084,
+    "raw_latitude": 2.3138331319394547,
+    "raw_longitude": 102.31896017557084,
+    "relative_sigma_m": 2.300876045232289,
+    "position_sigma_m": 2.7466398700091315,
+    "width_m": 0.5822704603290563,
+    "length_m": 0.6499205995873991,
+    "area_m2": 0.37842956669909117,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 12,
+    "last_frame": 12,
+    "first_timestamp": 1700000006.0,
+    "last_timestamp": 1700000006.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 19,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31895270876656,
+       2.3138111370601124
+      ],
+      [
+       102.31896322307837,
+       2.3138110809265706
+      ],
+      [
+       102.31896187599324,
+       2.313836845108913
+      ],
+      [
+       102.31895092120983,
+       2.3138368892376917
+      ],
+      [
+       102.31895270876656,
+       2.3138111370601124
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 19,
+    "label": "Panel #19",
+    "track_id": 19,
+    "merged_track_ids": [
+     19
+    ],
+    "a_panel_id_candidates": [
+     "P004"
+    ],
+    "object_kind": "panel",
+    "class_id": 0,
+    "class_name": "solar_panel",
+    "panel_condition": "normal",
+    "severity": 0,
+    "confidence": 0.25,
+    "mean_confidence": 0.25,
+    "verification_state": "tentative",
+    "log_odds": -0.372506268956078,
+    "independent_views": 1,
+    "latitude": 2.313823723342348,
+    "longitude": 102.31895719690579,
+    "raw_latitude": 2.313823723342348,
+    "raw_longitude": 102.31895719690579,
+    "relative_sigma_m": 2.275896457416587,
+    "position_sigma_m": 2.725748463244797,
+    "width_m": 1.2185030823350314,
+    "length_m": 2.8545080513880032,
+    "area_m2": 3.478226859166446,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 12,
+    "last_frame": 12,
+    "first_timestamp": 1700000006.0,
+    "last_timestamp": 1700000006.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 20,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31896507065171,
+       2.3138153798703476
+      ],
+      [
+       102.31897013958005,
+       2.313815353919567
+      ],
+      [
+       102.318969699815,
+       2.313826151032807
+      ],
+      [
+       102.31896454244998,
+       2.313826174604843
+      ],
+      [
+       102.31896507065171,
+       2.3138153798703476
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 20,
+    "label": "Panel #20",
+    "track_id": 20,
+    "merged_track_ids": [
+     20
+    ],
+    "a_panel_id_candidates": [
+     "P005"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.7528,
+    "mean_confidence": 0.7528,
+    "verification_state": "tentative",
+    "log_odds": 0.38072034302745733,
+    "independent_views": 1,
+    "latitude": 2.313820718110641,
+    "longitude": 102.31896736488747,
+    "raw_latitude": 2.313820718110641,
+    "raw_longitude": 102.31896736488747,
+    "relative_sigma_m": 2.2361273307018394,
+    "position_sigma_m": 2.6926316939217165,
+    "width_m": 0.5736562217991805,
+    "length_m": 1.1950845011488778,
+    "area_m2": 0.6855676596598236,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 12,
+    "last_frame": 12,
+    "first_timestamp": 1700000006.0,
+    "last_timestamp": 1700000006.0,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 21,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31896150067394,
+       2.313847544295503
+      ],
+      [
+       102.31896537149288,
+       2.3138475228631887
+      ],
+      [
+       102.3189649559037,
+       2.313854689679038
+      ],
+      [
+       102.31896103855416,
+       2.313854710450106
+      ],
+      [
+       102.31896150067394,
+       2.313847544295503
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 21,
+    "label": "Panel #21",
+    "track_id": 21,
+    "merged_track_ids": [
+     21
+    ],
+    "a_panel_id_candidates": [
+     "P002"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.6304,
+    "mean_confidence": 0.6304,
+    "verification_state": "tentative",
+    "log_odds": 0.18244015484637616,
+    "independent_views": 1,
+    "latitude": 2.3138510953887224,
+    "longitude": 102.3189632178446,
+    "raw_latitude": 2.3138510953887224,
+    "raw_longitude": 102.3189632178446,
+    "relative_sigma_m": 2.2388277133551893,
+    "position_sigma_m": 2.6948746779928796,
+    "width_m": 0.43573025094271356,
+    "length_m": 0.7940707087074578,
+    "area_m2": 0.346000629171359,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 23,
+    "last_frame": 23,
+    "first_timestamp": 1700000011.5,
+    "last_timestamp": 1700000011.5,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 22,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31902670905626,
+       2.3139208587212114
+      ],
+      [
+       102.31903498663537,
+       2.3139208328155596
+      ],
+      [
+       102.31903604654812,
+       2.3139410345949685
+      ],
+      [
+       102.31902751869187,
+       2.3139410556556674
+      ],
+      [
+       102.31902670905626,
+       2.3139208587212114
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 22,
+    "label": "Panel #22",
+    "track_id": 22,
+    "merged_track_ids": [
+     22
+    ],
+    "a_panel_id_candidates": [
+     "P003"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.5657,
+    "mean_confidence": 0.5657,
+    "verification_state": "tentative",
+    "log_odds": 0.0896863329628777,
+    "independent_views": 1,
+    "latitude": 2.313930795191859,
+    "longitude": 102.3190313077029,
+    "raw_latitude": 2.313930795191859,
+    "raw_longitude": 102.3190313077029,
+    "relative_sigma_m": 2.272656204119085,
+    "position_sigma_m": 2.7230435586161614,
+    "width_m": 0.9485506691175418,
+    "length_m": 2.2351129045062104,
+    "area_m2": 2.1201178411226183,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 23,
+    "last_frame": 23,
+    "first_timestamp": 1700000011.5,
+    "last_timestamp": 1700000011.5,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 23,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31898028209028,
+       2.313859151993128
+      ],
+      [
+       102.31898610629037,
+       2.313859121977273
+      ],
+      [
+       102.31898594610945,
+       2.313866171366665
+      ],
+      [
+       102.31898005431829,
+       2.31386620037214
+      ],
+      [
+       102.31898028209028,
+       2.313859151993128
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 23,
+    "label": "Panel #23",
+    "track_id": 23,
+    "merged_track_ids": [
+     23
+    ],
+    "a_panel_id_candidates": [
+     "P004"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.7742,
+    "mean_confidence": 0.7742,
+    "verification_state": "tentative",
+    "log_odds": 0.4274284955279782,
+    "independent_views": 1,
+    "latitude": 2.3138626410845635,
+    "longitude": 102.31898309748124,
+    "raw_latitude": 2.3138626410845635,
+    "raw_longitude": 102.31898309748124,
+    "relative_sigma_m": 2.1653325488815804,
+    "position_sigma_m": 2.6341345917105303,
+    "width_m": 0.6553478832794203,
+    "length_m": 0.7797938265188777,
+    "area_m2": 0.511036233603506,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 23,
+    "last_frame": 23,
+    "first_timestamp": 1700000011.5,
+    "last_timestamp": 1700000011.5,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 24,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31897378880264,
+       2.3138507477049526
+      ],
+      [
+       102.31897727397643,
+       2.313850728781095
+      ],
+      [
+       102.3189771118812,
+       2.3138550175732795
+      ],
+      [
+       102.31897360176055,
+       2.313855036140015
+      ],
+      [
+       102.31897378880264,
+       2.3138507477049526
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 24,
+    "label": "Panel #24",
+    "track_id": 24,
+    "merged_track_ids": [
+     24
+    ],
+    "a_panel_id_candidates": [
+     "P005"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.6508,
+    "mean_confidence": 0.6508,
+    "verification_state": "tentative",
+    "log_odds": 0.21442293634524526,
+    "independent_views": 1,
+    "latitude": 2.3138528748971456,
+    "longitude": 102.31897544431664,
+    "raw_latitude": 2.3138528748971456,
+    "raw_longitude": 102.31897544431664,
+    "relative_sigma_m": 2.2001956492613397,
+    "position_sigma_m": 2.662867044189125,
+    "width_m": 0.39043379583222093,
+    "length_m": 0.474654524137173,
+    "area_m2": 0.185321167567813,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 23,
+    "last_frame": 23,
+    "first_timestamp": 1700000011.5,
+    "last_timestamp": 1700000011.5,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 25,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.3189776119855,
+       2.313852668436126
+      ],
+      [
+       102.31898049210922,
+       2.3138526529805783
+      ],
+      [
+       102.31898033981763,
+       2.3138573656267507
+      ],
+      [
+       102.3189774371103,
+       2.313857380755925
+      ],
+      [
+       102.3189776119855,
+       2.313852668436126
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 25,
+    "label": "Panel #25",
+    "track_id": 25,
+    "merged_track_ids": [
+     25
+    ],
+    "a_panel_id_candidates": [
+     "P006"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.5094,
+    "mean_confidence": 0.5094,
+    "verification_state": "tentative",
+    "log_odds": 0.012985203196525193,
+    "independent_views": 1,
+    "latitude": 2.313855007742104,
+    "longitude": 102.3189789705069,
+    "raw_latitude": 2.313855007742104,
+    "raw_longitude": 102.3189789705069,
+    "relative_sigma_m": 2.1876404819957993,
+    "position_sigma_m": 2.6525027574852422,
+    "width_m": 0.32287055007933413,
+    "length_m": 0.5214328035712137,
+    "area_m2": 0.16835529611844716,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 23,
+    "last_frame": 23,
+    "first_timestamp": 1700000011.5,
+    "last_timestamp": 1700000011.5,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 26,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31896146386242,
+       2.313841860131363
+      ],
+      [
+       102.31896469225642,
+       2.3138418416551922
+      ],
+      [
+       102.318964421183,
+       2.3138463823771334
+      ],
+      [
+       102.31896116796418,
+       2.3138464005118977
+      ],
+      [
+       102.31896146386242,
+       2.313841860131363
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 26,
+    "label": "Panel #26",
+    "track_id": 26,
+    "merged_track_ids": [
+     26
+    ],
+    "a_panel_id_candidates": [
+     "P007"
+    ],
+    "object_kind": "panel",
+    "class_id": 2,
+    "class_name": "damaged",
+    "panel_condition": "damaged",
+    "severity": 3,
+    "confidence": 0.7046,
+    "mean_confidence": 0.7046,
+    "verification_state": "tentative",
+    "log_odds": 0.29576605558490454,
+    "independent_views": 1,
+    "latitude": 2.3138441124636007,
+    "longitude": 102.31896293677407,
+    "raw_latitude": 2.3138441124636007,
+    "raw_longitude": 102.31896293677407,
+    "relative_sigma_m": 2.259421461579287,
+    "position_sigma_m": 2.712007621863383,
+    "width_m": 0.3618589344563675,
+    "length_m": 0.503135147992975,
+    "area_m2": 0.1820639485402847,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 23,
+    "last_frame": 23,
+    "first_timestamp": 1700000011.5,
+    "last_timestamp": 1700000011.5,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 27,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.3189731359481,
+       2.313842545246101
+      ],
+      [
+       102.31897576432281,
+       2.3138425302685417
+      ],
+      [
+       102.31897561720365,
+       2.3138461293673314
+      ],
+      [
+       102.31897297282165,
+       2.3138461441246876
+      ],
+      [
+       102.3189731359481,
+       2.313842545246101
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 27,
+    "label": "Panel #27",
+    "track_id": 27,
+    "merged_track_ids": [
+     27
+    ],
+    "a_panel_id_candidates": [
+     "P008"
+    ],
+    "object_kind": "panel",
+    "class_id": 0,
+    "class_name": "solar_panel",
+    "panel_condition": "normal",
+    "severity": 0,
+    "confidence": 0.25,
+    "mean_confidence": 0.25,
+    "verification_state": "tentative",
+    "log_odds": -0.3763565839903918,
+    "independent_views": 1,
+    "latitude": 2.313844331784432,
+    "longitude": 102.31897437275285,
+    "raw_latitude": 2.313844331784432,
+    "raw_longitude": 102.31897437275285,
+    "relative_sigma_m": 2.2263324046829607,
+    "position_sigma_m": 2.684502929061806,
+    "width_m": 0.29413738694727487,
+    "length_m": 0.39836333823722136,
+    "area_m2": 0.11717355136468972,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 23,
+    "last_frame": 23,
+    "first_timestamp": 1700000011.5,
+    "last_timestamp": 1700000011.5,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 28,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31905651438333,
+       2.313959737238705
+      ],
+      [
+       102.31906114563945,
+       2.313959728636198
+      ],
+      [
+       102.31906261227216,
+       2.31397667437572
+      ],
+      [
+       102.3190578699031,
+       2.3139766805614888
+      ],
+      [
+       102.31905651438333,
+       2.313959737238705
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 28,
+    "label": "Panel #28",
+    "track_id": 28,
+    "merged_track_ids": [
+     28
+    ],
+    "a_panel_id_candidates": [
+     "P009"
+    ],
+    "object_kind": "panel",
+    "class_id": 0,
+    "class_name": "solar_panel",
+    "panel_condition": "normal",
+    "severity": 0,
+    "confidence": 0.6425,
+    "mean_confidence": 0.6425,
+    "verification_state": "tentative",
+    "log_odds": 0.1866168848004635,
+    "independent_views": 1,
+    "latitude": 2.313968104969964,
+    "longitude": 102.31905952702326,
+    "raw_latitude": 2.313968104969964,
+    "raw_longitude": 102.31905952702326,
+    "relative_sigma_m": 2.5691577323933306,
+    "position_sigma_m": 2.974991000644614,
+    "width_m": 0.5274910172545904,
+    "length_m": 1.8795833333200498,
+    "area_m2": 0.9914633245077669,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 23,
+    "last_frame": 23,
+    "first_timestamp": 1700000011.5,
+    "last_timestamp": 1700000011.5,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 29,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31905510541466,
+       2.3139573066038226
+      ],
+      [
+       102.3190568054924,
+       2.3139573033109087
+      ],
+      [
+       102.31905730992064,
+       2.3139635545834842
+      ],
+      [
+       102.31905559474554,
+       2.3139635575556032
+      ],
+      [
+       102.31905510541466,
+       2.3139573066038226
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 29,
+    "label": "Panel #29",
+    "track_id": 29,
+    "merged_track_ids": [
+     29
+    ],
+    "a_panel_id_candidates": [
+     "P010"
+    ],
+    "object_kind": "panel",
+    "class_id": 0,
+    "class_name": "solar_panel",
+    "panel_condition": "normal",
+    "severity": 0,
+    "confidence": 0.25,
+    "mean_confidence": 0.25,
+    "verification_state": "tentative",
+    "log_odds": -0.3545881202016601,
+    "independent_views": 1,
+    "latitude": 2.3139604167220944,
+    "longitude": 102.31905620277328,
+    "raw_latitude": 2.3139604167220944,
+    "raw_longitude": 102.31905620277328,
+    "relative_sigma_m": 2.506551887384853,
+    "position_sigma_m": 2.9210960895103346,
+    "width_m": 0.19077807567397023,
+    "length_m": 0.6933453910150154,
+    "area_m2": 0.1322750994752611,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 23,
+    "last_frame": 23,
+    "first_timestamp": 1700000011.5,
+    "last_timestamp": 1700000011.5,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 30,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31897120679112,
+       2.3138448234012547
+      ],
+      [
+       102.31897262727492,
+       2.313844815412171
+      ],
+      [
+       102.31897249570733,
+       2.313847674856021
+      ],
+      [
+       102.31897106837732,
+       2.3138476827500516
+      ],
+      [
+       102.31897120679112,
+       2.3138448234012547
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 30,
+    "label": "Panel #30",
+    "track_id": 30,
+    "merged_track_ids": [
+     30
+    ],
+    "a_panel_id_candidates": [
+     "P011"
+    ],
+    "object_kind": "panel",
+    "class_id": 0,
+    "class_name": "solar_panel",
+    "panel_condition": "normal",
+    "severity": 0,
+    "confidence": 0.25,
+    "mean_confidence": 0.25,
+    "verification_state": "tentative",
+    "log_odds": -0.3763228669169453,
+    "independent_views": 1,
+    "latitude": 2.3138462456647875,
+    "longitude": 102.31897184968349,
+    "raw_latitude": 2.3138462456647875,
+    "raw_longitude": 102.31897184968349,
+    "relative_sigma_m": 2.2267664353509535,
+    "position_sigma_m": 2.6848628936326695,
+    "width_m": 0.15876337156869022,
+    "length_m": 0.3165502096208459,
+    "area_m2": 0.05025657855018113,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 23,
+    "last_frame": 23,
+    "first_timestamp": 1700000011.5,
+    "last_timestamp": 1700000011.5,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 31,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31901754850807,
+       2.313896857059761
+      ],
+      [
+       102.31902042807187,
+       2.31389684578621
+      ],
+      [
+       102.31902060138964,
+       2.3139022894452306
+      ],
+      [
+       102.31901769749986,
+       2.3139023002973467
+      ],
+      [
+       102.31901754850807,
+       2.313896857059761
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 31,
+    "label": "Panel #31",
+    "track_id": 31,
+    "merged_track_ids": [
+     31
+    ],
+    "a_panel_id_candidates": [
+     "P012"
+    ],
+    "object_kind": "panel",
+    "class_id": 0,
+    "class_name": "solar_panel",
+    "panel_condition": "normal",
+    "severity": 0,
+    "confidence": 0.25,
+    "mean_confidence": 0.25,
+    "verification_state": "tentative",
+    "log_odds": -0.3814806045018879,
+    "independent_views": 1,
+    "latitude": 2.3138995617066267,
+    "longitude": 102.31901906846034,
+    "raw_latitude": 2.3138995617066267,
+    "raw_longitude": 102.31901906846034,
+    "relative_sigma_m": 2.160372289581564,
+    "position_sigma_m": 2.6300586361508915,
+    "width_m": 0.322999968608074,
+    "length_m": 0.6021200092031207,
+    "area_m2": 0.19448474407090122,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 23,
+    "last_frame": 23,
+    "first_timestamp": 1700000011.5,
+    "last_timestamp": 1700000011.5,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 32,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31898730504942,
+       2.3138615142457426
+      ],
+      [
+       102.31898876731867,
+       2.3138615068244683
+      ],
+      [
+       102.31898871945526,
+       2.3138641269966804
+      ],
+      [
+       102.3189872509017,
+       2.3138641343239787
+      ],
+      [
+       102.31898730504942,
+       2.3138615142457426
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 32,
+    "label": "Panel #32",
+    "track_id": 32,
+    "merged_track_ids": [
+     32
+    ],
+    "a_panel_id_candidates": [
+     "P014"
+    ],
+    "object_kind": "panel",
+    "class_id": 0,
+    "class_name": "solar_panel",
+    "panel_condition": "normal",
+    "severity": 0,
+    "confidence": 0.25,
+    "mean_confidence": 0.25,
+    "verification_state": "tentative",
+    "log_odds": -0.3816708147811877,
+    "independent_views": 1,
+    "latitude": 2.3138628177876543,
+    "longitude": 102.31898801071841,
+    "raw_latitude": 2.3138628177876543,
+    "raw_longitude": 102.31898801071841,
+    "relative_sigma_m": 2.1579237646609606,
+    "position_sigma_m": 2.62804774958305,
+    "width_m": 0.1633482520426354,
+    "length_m": 0.2897805914382144,
+    "area_m2": 0.0473351530873134,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 23,
+    "last_frame": 23,
+    "first_timestamp": 1700000011.5,
+    "last_timestamp": 1700000011.5,
+    "parent_catalog_id": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": 33,
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       102.31905437686768,
+       2.313957308014959
+      ],
+      [
+       102.31905631973663,
+       2.3139573042517787
+      ],
+      [
+       102.31905677601111,
+       2.3139630074557425
+      ],
+      [
+       102.31905481740178,
+       2.3139630108847324
+      ],
+      [
+       102.31905437686768,
+       2.313957308014959
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "catalog_id": 33,
+    "label": "Panel #33",
+    "track_id": 33,
+    "merged_track_ids": [
+     33
+    ],
+    "a_panel_id_candidates": [
+     "P015"
+    ],
+    "object_kind": "panel",
+    "class_id": 0,
+    "class_name": "solar_panel",
+    "panel_condition": "normal",
+    "severity": 0,
+    "confidence": 0.25,
+    "mean_confidence": 0.25,
+    "verification_state": "tentative",
+    "log_odds": -0.35491941201745597,
+    "independent_views": 1,
+    "latitude": 2.313960146168379,
+    "longitude": 102.31905557157035,
+    "raw_latitude": 2.313960146168379,
+    "raw_longitude": 102.31905557157035,
+    "relative_sigma_m": 2.5022872584176143,
+    "position_sigma_m": 2.9174374926704325,
+    "width_m": 0.2178551512110799,
+    "length_m": 0.6325019153050978,
+    "area_m2": 0.13779380040008973,
+    "footprint_source": "observed",
+    "hits": 1,
+    "first_frame": 23,
+    "last_frame": 23,
+    "first_timestamp": 1700000011.5,
+    "last_timestamp": 1700000011.5,
+    "parent_catalog_id": null
+   }
+  }
+ ],
+ "metadata": {
+  "module": "B",
+  "mission_id": "REAL_001",
+  "schema_version": "1.0",
+  "coordinate_order": "[longitude, latitude] (RFC 7946)",
+  "generated_at": 1797315387.4601195,
+  "states_included": [
+   "verified",
+   "provisional",
+   "tentative"
+  ],
+  "feature_count": 33
+ }
+}

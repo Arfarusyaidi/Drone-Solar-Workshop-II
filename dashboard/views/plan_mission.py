@@ -1,0 +1,617 @@
+"""Page 2: Plan Mission — Map-led industrial aerial survey planner backed by Module B & Module C."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Callable, Dict, Mapping
+
+import pandas as pd
+import streamlit as st
+
+import geo_map_component as GMAP
+import mission_control_view as MC
+import mission_db as MDB
+import mission_planner_adapter as MPA
+import run_current_pipeline as rcp
+from views.design_system import active_theme_type
+from views.helpers import fmt_duration
+from views.ui_components import render_mission_summary_grid
+
+
+def _init_planner_state(default_telemetry_path: Path) -> None:
+    if st.session_state.get("_planner_initialized"):
+        return
+    sites = MPA.load_saved_sites(default_telemetry_path)
+    s0 = sites[0]
+    st.session_state.setdefault("plan_site_name", s0["name"])
+    st.session_state.setdefault("plan_center_lat", float(s0["lat"]))
+    st.session_state.setdefault("plan_center_lon", float(s0["lon"]))
+    st.session_state.setdefault("plan_zoom", int(s0.get("zoom", 18)))
+    st.session_state.setdefault("plan_focus_seq", 0)
+    st.session_state.setdefault("plan_sync_rev", 0)
+    st.session_state.setdefault("plan_boundary", list(s0.get("default_boundary") or []))
+    st.session_state.setdefault("plan_restricted_zones", [])
+    st.session_state.setdefault("planned_waypoints", [])
+    st.session_state.setdefault("plan_result", None)
+    st.session_state.setdefault("plan_wp_ver", 0)
+    st.session_state.setdefault("plan_drone_id", "SCOUT_01")
+    st.session_state["_planner_initialized"] = True
+
+
+def _execute_planned_pipeline(plan_res: Mapping[str, Any], on_real_updated: Callable[[], None]) -> None:
+    """Save mission plan, transition SQLite lifecycle, and execute Module A -> Module B pipeline."""
+    mid = str(plan_res["mission"]["mission_id"])
+    MPA.save_mission_plan(
+        plan_res,
+        site_name=st.session_state["plan_site_name"],
+        drone_id=st.session_state.get("plan_drone_id", "SCOUT_01"),
+        restricted_zones=st.session_state.get("plan_restricted_zones", []),
+        status="READY",
+    )
+    MDB.transition_mission_state(mid, "RUNNING", message="Started Module A -> Module B pipeline from Mission Planner")
+    try:
+        cfg = MC.collect_user_config()
+        kw = dict(cfg["runner_kwargs"])
+        kw["mission_overrides"] = dict(plan_res["mission"])
+        img_sz = (int(st.session_state.get("mc_image_w", 640)), int(st.session_state.get("mc_image_h", 640)))
+        with st.status("Executing planned mission through Module A → Module B...", expanded=True) as status:
+            summary = rcp.run(image_size=img_sz, **kw)
+            status.update(
+                label=f"Mission complete: {summary['geojson_features']} targets georeferenced.",
+                state="complete",
+                expanded=False,
+            )
+        on_real_updated()
+        MDB.transition_mission_state(
+            mid,
+            "COMPLETED",
+            message=f"Georeferenced {summary['geojson_features']} targets",
+        )
+        st.session_state["_plan_last_feedback"] = (
+            "success",
+            f"Mission '{mid}' completed: {summary['geojson_features']} targets georeferenced "
+            f"({summary['rejected_invalid_packet']} invalid packets).",
+        )
+        st.toast(f"Mission '{mid}' completed ({summary['geojson_features']} targets).")
+    except Exception as exc:
+        MDB.transition_mission_state(mid, "FAILED", message=str(exc))
+        st.session_state["_plan_last_feedback"] = ("error", f"Pipeline execution failed: {exc}")
+
+
+@st.dialog("Mission Preview")
+def _mission_preview_dialog(plan_res: Mapping[str, Any], site_name: str, drone_id: str) -> None:
+    mission = plan_res.get("mission") or {}
+    m = plan_res.get("metrics") or {}
+    rz_ok = bool((plan_res.get("restricted_check") or {}).get("ok", True))
+
+    st.markdown(f"**Mission `{mission.get('mission_id', 'N/A')}`** · Site: **{site_name}** · Drone: `{drone_id}`")
+    if rz_ok:
+        st.badge("Safety checks passed", icon=":material/verified:", color="green")
+    else:
+        st.badge("Restricted-zone conflict", icon=":material/warning:", color="red")
+
+    render_mission_summary_grid(m)
+
+    if m.get("takeoff") and m.get("rth"):
+        st.caption(
+            f"Takeoff (H): `{m['takeoff'][0]:.6f}, {m['takeoff'][1]:.6f}` · "
+            f"Return to Home (L): `{m['rth'][0]:.6f}, {m['rth'][1]:.6f}`"
+        )
+    wps = plan_res.get("waypoints") or []
+    if wps:
+        st.dataframe(
+            pd.DataFrame(wps)[["wp_index", "action", "lat", "lon", "altitude_m"]],
+            hide_index=True,
+            alt="Preview table of generated mission waypoints",
+        )
+    if st.button("Close preview", width="stretch", key="dlg_close_preview"):
+        st.rerun()
+
+
+@st.dialog("Confirm Mission Action")
+def _confirm_mission_action_dialog(
+    action: str,
+    plan_res: Mapping[str, Any],
+    on_real_updated: Callable[[], None],
+) -> None:
+    mid = str((plan_res.get("mission") or {}).get("mission_id", "MISSION"))
+    drone_connected = bool(st.session_state.get("_ctx_drone_connected", False))
+    m = plan_res.get("metrics") or {}
+
+    if action == "start":
+        st.markdown(f"Start inspection mission **`{mid}`**?")
+        st.caption(
+            f"{m.get('waypoint_count', 0)} waypoints · {m.get('estimated_route_distance_m', 0):,.0f} m · "
+            f"Est. {fmt_duration(m.get('estimated_duration_s', 0))} at {m.get('altitude_agl_m', 'N/A')} m AGL."
+        )
+        if not drone_connected:
+            st.info(
+                "Live Module C autopilot is currently disconnected. Confirming will persist this mission as READY, "
+                "transition SQLite lifecycle state, and execute the Module A → Module B inspection pipeline on recorded/active data.",
+                icon=":material/info:",
+            )
+        c1, c2 = st.columns(2)
+        if c1.button("Confirm & start", type="primary", icon=":material/play_arrow:", width="stretch", key="dlg_confirm_start"):
+            _execute_planned_pipeline(plan_res, on_real_updated)
+            st.rerun()
+        if c2.button("Cancel", width="stretch", key="dlg_cancel_start"):
+            st.rerun()
+
+    elif action == "pause":
+        st.markdown(f"Pause active mission **`{mid}`**?")
+        if not drone_connected:
+            st.warning(
+                "No live drone autopilot is connected. Confirming will pause local dashboard replay and record a "
+                "pause note in the mission lifecycle log.",
+                icon=":material/pause_circle:",
+            )
+        c1, c2 = st.columns(2)
+        if c1.button("Confirm pause", type="primary", icon=":material/pause:", width="stretch", key="dlg_confirm_pause"):
+            st.session_state["playing"] = False
+            MDB.transition_mission_state(mid, "ABORTED", message="Operator requested mission pause (ground-station mode)")
+            st.session_state["_plan_last_feedback"] = ("info", f"Mission '{mid}' paused (ground-station replay stopped).")
+            st.rerun()
+        if c2.button("Cancel", width="stretch", key="dlg_cancel_pause"):
+            st.rerun()
+
+    elif action == "rth":
+        st.markdown(f"Command **Return to Home (RTH)** for mission **`{mid}`**?")
+        rth = m.get("rth") or m.get("takeoff")
+        if rth:
+            st.caption(f"Configured RTH coordinate: `{rth[0]:.6f}, {rth[1]:.6f}`")
+        if not drone_connected:
+            st.warning(
+                "Module C flight controller link is disconnected — no RF/MAVLink command can be transmitted to hardware. "
+                "Confirming will halt local mission replay and log an operator RTH safety request.",
+                icon=":material/home:",
+            )
+        c1, c2 = st.columns(2)
+        if c1.button("Confirm Return to Home", type="primary", icon=":material/home:", width="stretch", key="dlg_confirm_rth"):
+            st.session_state["playing"] = False
+            MDB.transition_mission_state(mid, "RETURNING", message="Operator commanded Return to Home")
+            st.session_state["_plan_last_feedback"] = (
+                "warning",
+                f"Return to Home logged for '{mid}' (hardware autopilot offline; replay stopped).",
+            )
+            st.rerun()
+        if c2.button("Cancel", width="stretch", key="dlg_cancel_rth"):
+            st.rerun()
+
+
+def render_plan_mission_page(
+    *,
+    default_telemetry_path: Path,
+    on_real_updated: Callable[[], None],
+) -> None:
+    _init_planner_state(default_telemetry_path)
+    sites = MPA.load_saved_sites(default_telemetry_path)
+    site_names = [s["name"] for s in sites]
+    drone_connected = bool(st.session_state.get("_ctx_drone_connected", False))
+
+    # Surface feedback from confirmation dialogs cleanly
+    last_fb = st.session_state.pop("_plan_last_feedback", None)
+    if last_fb:
+        lvl, msg = last_fb
+        if lvl == "success":
+            st.success(msg, icon=":material/check_circle:")
+        elif lvl == "error":
+            st.error(msg, title="Mission execution error")
+        elif lvl == "warning":
+            st.warning(msg, icon=":material/warning:")
+        else:
+            st.info(msg, icon=":material/info:")
+
+    # ----------------------------------------------------------------------- #
+    # Top Bar: Saved Solar Farm Sites & Location Search
+    # ----------------------------------------------------------------------- #
+    with st.container(border=True):
+        c_site, c_search, c_go, c_save = st.columns([1.6, 1.6, 0.75, 0.85], vertical_alignment="bottom")
+        chosen_site = c_site.selectbox(
+            "Saved solar farm site",
+            options=site_names,
+            index=site_names.index(st.session_state["plan_site_name"]) if st.session_state["plan_site_name"] in site_names else 0,
+            key="plan_site_select",
+        )
+        if chosen_site != st.session_state["plan_site_name"]:
+            site_obj = next((s for s in sites if s["name"] == chosen_site), sites[0])
+            st.session_state["plan_site_name"] = site_obj["name"]
+            st.session_state["plan_center_lat"] = float(site_obj["lat"])
+            st.session_state["plan_center_lon"] = float(site_obj["lon"])
+            st.session_state["plan_zoom"] = int(site_obj.get("zoom", 18))
+            st.session_state["plan_focus_seq"] += 1
+            if site_obj.get("default_boundary"):
+                st.session_state["plan_boundary"] = list(site_obj["default_boundary"])
+                st.session_state["plan_sync_rev"] += 1
+            st.rerun()
+
+        query = c_search.text_input(
+            "Search site or coordinates (lat, lon)",
+            placeholder="e.g. 2.2000, 102.2500",
+            key="plan_coord_search",
+        )
+        if c_go.button("Locate", icon=":material/search:", width="stretch", key="plan_locate_btn"):
+            found = MPA.parse_coordinate_query(query, sites)
+            if found:
+                st.session_state["plan_center_lat"] = float(found["lat"])
+                st.session_state["plan_center_lon"] = float(found["lon"])
+                st.session_state["plan_zoom"] = int(found.get("zoom", 18))
+                st.session_state["plan_focus_seq"] += 1
+                st.toast(f"Map centered on {found['name']}")
+                st.rerun()
+            else:
+                st.warning("Enter valid WGS84 coordinates as 'lat, lon' (e.g. 2.2000, 102.2500) or a saved site name.")
+
+        with c_save.popover("Save site", icon=":material/bookmark_add:", width="stretch"):
+            new_site_name = st.text_input("New site name", placeholder="e.g. Block B East Array", key="plan_new_site_name")
+            if st.button("Save location & boundary", type="primary", width="stretch", key="plan_save_site_confirm"):
+                try:
+                    bnd = st.session_state.get("plan_boundary") or []
+                    lat_c = sum(p[0] for p in bnd) / len(bnd) if bnd else st.session_state["plan_center_lat"]
+                    lon_c = sum(p[1] for p in bnd) / len(bnd) if bnd else st.session_state["plan_center_lon"]
+                    MPA.save_site(new_site_name, lat_c, lon_c, boundary=bnd)
+                    st.session_state["plan_site_name"] = new_site_name.strip()
+                    st.success(f"Saved site '{new_site_name.strip()}'.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc))
+
+    # ----------------------------------------------------------------------- #
+    # Main Map-Led Workspace (Map ~68% + Mission Parameters & Summary ~32%)
+    # ----------------------------------------------------------------------- #
+    col_map, col_panel = st.columns([2.15, 1.0], gap="medium")
+
+    with col_map:
+        map_res = GMAP.render_geographical_map(
+            mode="plan",
+            height=600,
+            center_lat=st.session_state["plan_center_lat"],
+            center_lon=st.session_state["plan_center_lon"],
+            zoom=st.session_state["plan_zoom"],
+            drone=st.session_state.get("_ctx_latest_drone_pos"),
+            aoi_polygon=st.session_state["plan_boundary"],
+            restricted_zones=st.session_state["plan_restricted_zones"],
+            waypoints=st.session_state["planned_waypoints"],
+            focus_seq=st.session_state["plan_focus_seq"],
+            sync_rev=st.session_state["plan_sync_rev"],
+            default_alt_m=float(st.session_state.get("mc_altitude_m", 25.0)),
+            theme_type=active_theme_type(),
+            default_layer=str(st.session_state.get("map_default_layer", "satellite")),
+            key="plan_mission_map",
+        )
+
+        if map_res and getattr(map_res, "boundary", None):
+            ev = map_res.boundary
+            if isinstance(ev, Mapping) and ev.get("ts") != st.session_state.get("_last_bnd_ts"):
+                st.session_state["_last_bnd_ts"] = ev.get("ts")
+                st.session_state["plan_boundary"] = list(ev.get("polygon") or [])
+                st.session_state["plan_restricted_zones"] = list(ev.get("restricted") or [])
+                if ev.get("action") == "clear":
+                    st.session_state["planned_waypoints"] = []
+                    st.session_state["plan_result"] = None
+                st.toast(f"Inspection boundary updated ({len(st.session_state['plan_boundary'])} vertices).")
+                st.rerun()
+
+        if map_res and getattr(map_res, "waypoints", None):
+            ev_w = map_res.waypoints
+            if isinstance(ev_w, Mapping) and ev_w.get("ts") != st.session_state.get("_last_wp_ts"):
+                st.session_state["_last_wp_ts"] = ev_w.get("ts")
+                new_wps = list(ev_w.get("waypoints") or [])
+                st.session_state["planned_waypoints"] = new_wps
+                st.session_state["plan_wp_ver"] = int(st.session_state.get("plan_wp_ver", 0)) + 1
+                pr = st.session_state.get("plan_result")
+                if pr and pr.get("ok"):
+                    pr["waypoints"] = new_wps
+                    pr["restricted_check"] = MPA.check_restricted_zones(
+                        new_wps, st.session_state.get("plan_restricted_zones", [])
+                    )
+                    pr["metrics"] = MPA.compute_waypoint_metrics(
+                        new_wps,
+                        aoi_area_m2=float((pr.get("constraints") or {}).get("aoi", {}).get("area_m2", 0.0)),
+                        speed_mps=float(st.session_state.get("mc_speed_mps", 3.0)),
+                        constraints=pr.get("constraints"),
+                    )
+                st.rerun()
+
+        bnd_pts = st.session_state.get("plan_boundary") or []
+        rz_cnt = len(st.session_state.get("plan_restricted_zones") or [])
+        st.caption(
+            f"Boundary vertices: **{len(bnd_pts)}** · Restricted zones: **{rz_cnt}** · "
+            "Use the map toolbar to draw the inspection boundary, add/edit/remove waypoints, add restricted zones, undo/redo, and save."
+        )
+
+    with col_panel:
+        with st.container(border=True):
+            st.markdown("**:material/tune: Survey setup & flight path**")
+            drones = MDB.list_drones()
+            drone_ids = [d["drone_id"] for d in drones]
+            drone_labels = {d["drone_id"]: f"{d['name']} ({d['focal_length_mm']}mm)" for d in drones}
+            cur_did = st.session_state.get("plan_drone_id", drone_ids[0] if drone_ids else "SCOUT_01")
+            sel_drone = st.selectbox(
+                "Drone & camera profile",
+                options=drone_ids,
+                index=drone_ids.index(cur_did) if cur_did in drone_ids else 0,
+                format_func=lambda did: drone_labels.get(did, did),
+                key="plan_drone_select",
+            )
+            if sel_drone != st.session_state.get("plan_drone_id"):
+                st.session_state["plan_drone_id"] = sel_drone
+                d_obj = next((d for d in drones if d["drone_id"] == sel_drone), None)
+                if d_obj:
+                    st.session_state["mc_focal_mm"] = float(d_obj["focal_length_mm"])
+                    st.session_state["mc_sensor_w_mm"] = float(d_obj["sensor_width_mm"])
+                    st.session_state["mc_sensor_h_mm"] = float(d_obj["sensor_height_mm"])
+                    st.session_state["mc_gimbal_yaw_abs"] = bool(d_obj["gimbal_yaw_is_absolute"])
+                st.rerun()
+
+            st.text_input("Mission name / ID", key="mc_mission_id", persist_state="session")
+            alt_mode = st.segmented_control(
+                "Altitude mode", [MC.ALT_FIXED, MC.ALT_GSD], key="mc_alt_mode", persist_state="session"
+            )
+            if alt_mode == MC.ALT_GSD:
+                st.number_input(
+                    "Target ground sampling distance (cm/px)",
+                    min_value=0.1,
+                    max_value=25.0,
+                    step=0.1,
+                    format="%.2f",
+                    key="mc_target_gsd_cm_px",
+                    persist_state="session",
+                )
+            else:
+                st.number_input(
+                    "Flight altitude AGL (m)",
+                    min_value=2.0,
+                    max_value=300.0,
+                    step=1.0,
+                    format="%.1f",
+                    key="mc_altitude_m",
+                    persist_state="session",
+                )
+
+            sp1, sp2 = st.columns(2)
+            sp1.number_input("Survey speed (m/s)", min_value=0.5, max_value=25.0, step=0.5, key="mc_speed_mps", persist_state="session")
+            sp2.number_input("Route heading (°)", min_value=0.0, max_value=359.0, step=5.0, key="mc_grid_heading_deg", persist_state="session")
+            ov1, ov2 = st.columns(2)
+            ov1.slider("Forward overlap", 0.20, 0.95, step=0.05, key="mc_fwd_overlap", persist_state="session")
+            ov2.slider("Side overlap", 0.20, 0.95, step=0.05, key="mc_side_overlap", persist_state="session")
+
+            gen_clicked = st.button(
+                "GENERATE FLIGHT PATH",
+                type="primary",
+                icon=":material/route:",
+                width="stretch",
+                disabled=len(bnd_pts) < 3,
+                key="plan_generate_route_btn",
+            )
+            if len(bnd_pts) < 3:
+                st.caption("Draw at least 3 boundary vertices on the map and click **Save boundary** to enable route generation.")
+
+            if gen_clicked:
+                cfg = MC.collect_user_config()
+                mission_dict: Dict[str, Any] = dict(cfg["standalone_mission"])
+                mission_dict["aoi"] = {
+                    "target_lat": None,
+                    "target_lon": None,
+                    "area_width_m": None,
+                    "area_length_m": None,
+                    "grid_heading_deg": float(st.session_state.get("mc_grid_heading_deg", 0.0)),
+                    "polygon": list(bnd_pts),
+                }
+                res = MPA.generate_route_from_constraints(
+                    mission_dict,
+                    restricted_zones=st.session_state.get("plan_restricted_zones", []),
+                )
+                st.session_state["plan_result"] = res
+                if res["ok"]:
+                    st.session_state["planned_waypoints"] = res["waypoints"]
+                    st.session_state["plan_sync_rev"] += 1
+                    st.session_state["plan_wp_ver"] += 1
+                    st.session_state["mc_aoi_mode"] = MC.AOI_POLYGON
+                    st.session_state["mc_poly_seed"] = pd.DataFrame([{"latitude": p[0], "longitude": p[1]} for p in bnd_pts])
+                    st.session_state["mc_poly_ver"] = int(st.session_state.get("mc_poly_ver", 0)) + 1
+                    st.toast(f"Route generation completed ({len(res['waypoints'])} waypoints).")
+                    st.rerun()
+
+        # Route Summary & Mission Controls
+        plan_res = st.session_state.get("plan_result")
+        if plan_res is not None:
+            with st.container(border=True):
+                st.markdown("**:material/fact_check: Route summary (Module B validated)**")
+                if not plan_res["ok"]:
+                    for err in plan_res["errors"]:
+                        st.error(f"`{err['code']}` — {err['message']}", title="Mission validation failed")
+                else:
+                    for w in plan_res.get("warnings", []):
+                        st.warning(f"`{w['code']}` — {w['message']}", title="Survey advisory")
+
+                    m = plan_res["metrics"]
+                    render_mission_summary_grid(m)
+
+                    st.caption(
+                        f"GSD: **{m.get('gsd_cm_px')} cm/px** · Line spacing: **{m.get('line_spacing_m')} m** · "
+                        f"Trigger: **{m.get('trigger_spacing_m')} m** · "
+                        f"Overlap: **{int((m.get('forward_overlap') or 0) * 100)}% / {int((m.get('side_overlap') or 0) * 100)}%**"
+                    )
+                    if m.get("takeoff") and m.get("rth"):
+                        st.caption(
+                            f"Takeoff (H): `{m['takeoff'][0]:.6f}, {m['takeoff'][1]:.6f}` · "
+                            f"RTH (L): `{m['rth'][0]:.6f}, {m['rth'][1]:.6f}`"
+                        )
+
+                    rz_ok = bool((plan_res.get("restricted_check") or {}).get("ok", True))
+                    if not rz_ok:
+                        st.error(
+                            "Restricted-zone violation detected: edit waypoints or clear the conflicting zone before launching.",
+                            title="Safety gate blocked",
+                        )
+
+                    st.space("small")
+                    st.markdown("**:material/flight_takeoff: Mission controls**")
+
+                    # Row 1: Validate / Preview / Save
+                    mc1, mc2, mc3 = st.columns(3)
+                    if mc1.button("Validate", icon=":material/verified:", width="stretch", key="plan_validate_btn"):
+                        rz_chk = MPA.check_restricted_zones(
+                            st.session_state.get("planned_waypoints", []),
+                            st.session_state.get("plan_restricted_zones", []),
+                        )
+                        ev = rcp.evaluate_mission_plan(plan_res["mission"])
+                        if ev["valid"] and rz_chk["ok"]:
+                            st.success("Mission validation passed (AOI, survey constraints & restricted zones OK).")
+                        else:
+                            st.warning("Mission validation flagged issues — review boundary and restricted zones.")
+
+                    if mc2.button("Preview", icon=":material/visibility:", width="stretch", key="plan_preview_btn"):
+                        _mission_preview_dialog(
+                            plan_res,
+                            st.session_state["plan_site_name"],
+                            st.session_state.get("plan_drone_id", "SCOUT_01"),
+                        )
+
+                    if mc3.button("Save mission", icon=":material/save:", width="stretch", key="plan_save_mission_btn"):
+                        saved_path = MPA.save_mission_plan(
+                            plan_res,
+                            site_name=st.session_state["plan_site_name"],
+                            drone_id=st.session_state.get("plan_drone_id", "SCOUT_01"),
+                            restricted_zones=st.session_state.get("plan_restricted_zones", []),
+                            status="READY" if rz_ok else "DRAFT",
+                        )
+                        st.success(f"Mission saved successfully ({saved_path.name}).")
+                        st.toast("Mission saved to SQLite & Mission History.")
+
+                    # Row 2: Start / Pause / Return to Home (with confirmation dialogs)
+                    op1, op2, op3 = st.columns(3)
+                    if op1.button(
+                        "Start mission",
+                        type="primary",
+                        icon=":material/play_arrow:",
+                        disabled=not rz_ok,
+                        width="stretch",
+                        key="plan_run_pipeline_btn",
+                    ):
+                        if st.session_state.get("pref_confirm_actions", True):
+                            _confirm_mission_action_dialog("start", plan_res, on_real_updated)
+                        else:
+                            _execute_planned_pipeline(plan_res, on_real_updated)
+                            st.rerun()
+
+                    if op2.button("Pause", icon=":material/pause:", width="stretch", key="plan_pause_btn"):
+                        _confirm_mission_action_dialog("pause", plan_res, on_real_updated)
+
+                    if op3.button("Return to Home", icon=":material/home:", width="stretch", key="plan_rth_btn"):
+                        _confirm_mission_action_dialog("rth", plan_res, on_real_updated)
+
+                    if not drone_connected:
+                        st.caption(
+                            "Autopilot status: **Disconnected** — Start runs Module A → B pipeline; "
+                            "export `.plan` below to upload to a Module C flight controller."
+                        )
+
+                    # Export buttons
+                    qgc = MPA.export_qgc_plan(
+                        str(plan_res["mission"]["mission_id"]),
+                        st.session_state.get("planned_waypoints", []),
+                        speed_mps=float(st.session_state.get("mc_speed_mps", 3.0)),
+                        restricted_zones=st.session_state.get("plan_restricted_zones", []),
+                    )
+                    ex1, ex2, ex3 = st.columns(3)
+                    ex1.download_button(
+                        "Export .plan",
+                        icon=":material/download:",
+                        data=json.dumps(qgc, indent=2).encode("utf-8"),
+                        file_name=f"{plan_res['mission']['mission_id']}.plan",
+                        mime="application/json",
+                        width="stretch",
+                        key="plan_dl_qgc_btn",
+                    )
+                    ex2.download_button(
+                        "mission.json",
+                        icon=":material/description:",
+                        data=json.dumps(plan_res["mission"], indent=2).encode("utf-8"),
+                        file_name="mission_target.json",
+                        mime="application/json",
+                        width="stretch",
+                        key="plan_dl_mission_btn",
+                    )
+                    ex3.download_button(
+                        "constraints",
+                        icon=":material/tune:",
+                        data=json.dumps(plan_res["constraints"], indent=2).encode("utf-8"),
+                        file_name="module_b_mission_constraints.json",
+                        mime="application/json",
+                        width="stretch",
+                        key="plan_dl_constraints_btn",
+                    )
+
+    # ----------------------------------------------------------------------- #
+    # Editable Waypoint Table (lazy-rendered when collapsed)
+    # ----------------------------------------------------------------------- #
+    wps = st.session_state.get("planned_waypoints") or []
+    exp_wp = st.expander(
+        f"Edit flight path waypoints ({len(wps)} waypoints)",
+        expanded=bool(wps),
+        icon=":material/alt_route:",
+        on_change="rerun",
+    )
+    if exp_wp.open:
+        with exp_wp:
+            if not wps:
+                st.caption("Generate a flight path above or click **Add waypoint** on the map to build waypoints.")
+            else:
+                wp_df = pd.DataFrame(
+                    [
+                        {
+                            "wp_index": i + 1,
+                            "lat": float(w["lat"]),
+                            "lon": float(w["lon"]),
+                            "altitude_m": float(w.get("altitude_m", 25.0)),
+                            "action": str(w.get("action", "WAYPOINT")),
+                        }
+                        for i, w in enumerate(wps)
+                    ]
+                )
+                edited_wps = st.data_editor(
+                    wp_df,
+                    key=f"plan_wp_editor_{st.session_state.get('plan_wp_ver', 0)}",
+                    num_rows="dynamic",
+                    hide_index=True,
+                    column_config={
+                        "wp_index": st.column_config.NumberColumn("WP #", disabled=True),
+                        "lat": st.column_config.NumberColumn("Latitude (°)", min_value=-90.0, max_value=90.0, format="%.7f", required=True),
+                        "lon": st.column_config.NumberColumn("Longitude (°)", min_value=-180.0, max_value=180.0, format="%.7f", required=True),
+                        "altitude_m": st.column_config.NumberColumn("Altitude AGL (m)", min_value=2.0, max_value=300.0, format="%.1f", required=True),
+                        "action": st.column_config.SelectboxColumn("Action", options=["TAKEOFF", "WAYPOINT", "RTH_LAND"]),
+                    },
+                    alt="Editable flight path waypoints with latitude, longitude, altitude, and action",
+                )
+                if st.button("Apply waypoint changes to map & summary", icon=":material/check:", key="plan_apply_wp_btn"):
+                    clean_wps = []
+                    for idx, r in enumerate(edited_wps.itertuples()):
+                        if pd.notna(r.lat) and pd.notna(r.lon):
+                            clean_wps.append(
+                                {
+                                    "wp_index": idx + 1,
+                                    "lat": round(float(r.lat), 7),
+                                    "lon": round(float(r.lon), 7),
+                                    "altitude_m": round(float(r.altitude_m if pd.notna(r.altitude_m) else 25.0), 2),
+                                    "action": str(r.action or "WAYPOINT"),
+                                }
+                            )
+                    st.session_state["planned_waypoints"] = clean_wps
+                    st.session_state["plan_sync_rev"] += 1
+                    st.session_state["plan_wp_ver"] += 1
+                    pr = st.session_state.get("plan_result")
+                    if pr and pr.get("ok"):
+                        pr["waypoints"] = clean_wps
+                        pr["restricted_check"] = MPA.check_restricted_zones(
+                            clean_wps, st.session_state.get("plan_restricted_zones", [])
+                        )
+                        pr["metrics"] = MPA.compute_waypoint_metrics(
+                            clean_wps,
+                            aoi_area_m2=float((pr.get("constraints") or {}).get("aoi", {}).get("area_m2", 0.0)),
+                            speed_mps=float(st.session_state.get("mc_speed_mps", 3.0)),
+                            constraints=pr.get("constraints"),
+                        )
+                    st.toast("Waypoints updated.")
+                    st.rerun()

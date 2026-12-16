@@ -1,0 +1,31 @@
+# Byte-compiled / Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Jupyter & editor temp files
+.ipynb_checkpoints/
+*.bkp
+
+# Heavy generated benchmark & downloaded web image datasets (~515 MB)
+# Re-generate anytime via: python pipeline/large_dataset_benchmark.py
+outputs/datasets/
+
+# Runtime logs, DB backups, WAL lock files, and generated PDF reports
+outputs/logs/
+outputs/backups/
+outputs/reports/*.pdf
+outputs/*.db-wal
+outputs/*.db-shm
+.streamlit/secrets.toml
+
+# OS / Environment
+.DS_Store
+Thumbs.db
+.env
+.venv/
+venv/

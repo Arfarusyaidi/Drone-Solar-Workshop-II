@@ -1,0 +1,17 @@
+# Ground Station / VS Code / Full Dashboard (Modules A, B, C, D)
+# Python 3.10+ required (Module B uses Python 3.10+ typing features)
+
+# Dashboard & Visualization (Module D + Module C view)
+streamlit>=1.57.0
+pandas>=2.0.0
+numpy>=1.24.0
+matplotlib>=3.8.0
+pydeck>=0.9.0
+plotly>=5.20.0
+openpyxl>=3.1.0
+
+# Vision AI Cascade (Module A: YOLO26n .pt weights)
+ultralytics>=8.3.0
+torch>=2.1.0
+opencv-python>=4.8.0
+Pillow>=10.0.0

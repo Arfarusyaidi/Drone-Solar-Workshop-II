@@ -1,0 +1,136 @@
+{
+  "generated_at": 1797315387.4573073,
+  "mission_id": "REAL_001",
+  "tracker": {
+    "mode": "batch",
+    "min_hits": 1,
+    "geo_gate_m": 0.402,
+    "max_misses": 3,
+    "why": "small batch of separate stills: min_hits=1 so single-view detections are kept (they stay 'tentative')"
+  },
+  "mission_warnings": [
+    {
+      "level": "warning",
+      "code": "speed_overlap",
+      "message": "at 1.99 m/s and 0.333 fps the forward overlap is 0.62, below the requested 0.80; maximum speed for the requested overlap is 1.05 m/s"
+    },
+    {
+      "level": "warning",
+      "code": "tracking_frames",
+      "message": "an object stays in view for only 2.7 frames; tracking needs at least 4"
+    }
+  ],
+  "frames": [
+    {
+      "frame_id": 0,
+      "image_id": "DJI_0753_MP4-5_jpg.rf.6858b2808db95696b152ee2dfe56bdca",
+      "panels_in": 10,
+      "status": "processed",
+      "reason": null,
+      "detections_used": 10,
+      "new_tracks": 10
+    },
+    {
+      "frame_id": 6,
+      "image_id": "DJI_0753_MP4-28_jpg.rf.dfa764d53d312a5b3abf4262e53305ee",
+      "panels_in": 8,
+      "status": "processed",
+      "reason": null,
+      "detections_used": 8,
+      "new_tracks": 5
+    },
+    {
+      "frame_id": 12,
+      "image_id": "DJI_0753_MP4-31_jpg.rf.90b81d6a3b9ee707f9f7f8a1650e577a",
+      "panels_in": 5,
+      "status": "processed",
+      "reason": null,
+      "detections_used": 5,
+      "new_tracks": 5
+    },
+    {
+      "frame_id": 17,
+      "image_id": "DJI_0753_MP4-34_jpg.rf.5b6e30595a378e4188786342e72971b7",
+      "panels_in": 0,
+      "status": "skipped",
+      "reason": "non_solar",
+      "detections_used": null,
+      "new_tracks": null
+    },
+    {
+      "frame_id": 23,
+      "image_id": "DJI_0753_MP4-40_jpg.rf.407ecea9c4f86f3fa85984c2e57acb16",
+      "panels_in": 15,
+      "status": "processed",
+      "reason": null,
+      "detections_used": 15,
+      "new_tracks": 13
+    },
+    {
+      "frame_id": 29,
+      "image_id": "DJI_0753_MP4-49_jpg.rf.e59351c9c07bd216f4842860c0668721",
+      "panels_in": 0,
+      "status": "skipped",
+      "reason": "non_solar",
+      "detections_used": null,
+      "new_tracks": null
+    }
+  ],
+  "module_b_stats": {
+    "frames_received": 6,
+    "frames_processed": 4,
+    "skipped_non_solar": 2,
+    "skipped_low_scene_confidence": 0,
+    "skipped_outside_aoi": 0,
+    "skipped_invalid_telemetry": 0,
+    "frames_without_detections": 0,
+    "skipped_horizon_gate": 0,
+    "skipped_not_processed": 0,
+    "skipped_out_of_order": 0,
+    "skipped_mission_mismatch": 0,
+    "rejected_invalid_packet": 0,
+    "inconsistent_frame_status": 0,
+    "unknown_classification_method": 0,
+    "telemetry_interpolated": 0,
+    "telemetry_extrapolated": 0,
+    "detections_in": 38,
+    "detections_used": 38,
+    "detections_dropped_over_limit": 0,
+    "detections_rejected_low_conf": 0,
+    "detections_rejected_malformed": 0,
+    "detections_rejected_georef": 0
+  },
+  "rejected_invalid_packet": 0,
+  "geojson_problems": [],
+  "geojson_features": 33,
+  "inventory": {
+    "panels": 33,
+    "defects": 0,
+    "by_class": {
+      "damaged": 20,
+      "solar_panel": 13
+    },
+    "by_verification": {
+      "tentative": 33
+    }
+  },
+  "module_a_source": "batch adapter: module_a_all_results.json",
+  "image_size": [
+    640,
+    640
+  ],
+  "image_size_source": "configured by operator",
+  "telemetry_source": "C:\\Users\\ASUS\\Documents\\AI sem 5\\WORKSHOP II\\WORKSHOP-II-main\\WORKSHOP-II-main\\module_c\\data\\2_drone_telemetry_per_frame.csv",
+  "telemetry_frames_paired": [
+    0,
+    6,
+    12,
+    17,
+    23,
+    29
+  ],
+  "telemetry_pairing": "images are paired with poses evenly over the telemetry stream in natural frame order; batch JSON has no capture timestamps, so pairing is by order",
+  "timestamps": "Timestamp_s + epoch 1700000000 s (Module B requires > 0)",
+  "pre_gate_should_capture_or_detect": false,
+  "camera_note": "operator camera parameters: focal_length=10.0 mm, sensor=13.2x13.2 mm"
+}

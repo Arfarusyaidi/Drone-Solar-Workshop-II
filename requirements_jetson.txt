@@ -1,0 +1,15 @@
+# Onboard Companion Computer (NVIDIA Jetson Orin Nano / Jetson Nano)
+# Headless Edge Stack: Module A (YOLO26n/TensorRT) + Module B (stdlib-only) + MAVLink Bridge
+# Do NOT install Streamlit/Plotly/PyDeck onboard during flight.
+#
+# Note: On NVIDIA Jetson, install NVIDIA's JetPack-matched PyTorch & TorchVision wheels first
+# (https://forums.developer.nvidia.com/t/pytorch-for-jetson/72048), then run:
+#   pip install -r requirements_jetson.txt
+
+ultralytics>=8.3.0
+opencv-python-headless>=4.8.0
+Pillow>=10.0.0
+numpy>=1.24.0
+
+# Optional live autopilot telemetry bridge (Pixhawk / ArduPilot / PX4 over UART or UDP)
+pymavlink>=2.4.41

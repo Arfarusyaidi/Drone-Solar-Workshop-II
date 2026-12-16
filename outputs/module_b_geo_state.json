@@ -1,0 +1,1038 @@
+{
+ "schema_version": "1.0",
+ "module": "B",
+ "mission_id": "REAL_001",
+ "generated_at": 1797315387.4641044,
+ "last_frame_id": 29,
+ "last_timestamp": 1700000014.5,
+ "drone": {
+  "latitude": 2.31393478,
+  "longitude": 102.31899908,
+  "altitude_m": 12.062,
+  "yaw": 0.165,
+  "timestamp": 1700000014.5
+ },
+ "aoi": {
+  "mode": "centre",
+  "grid_heading_deg": 0.0,
+  "target": [
+   2.313804175,
+   102.31899981000001
+  ],
+  "polygon_latlon": [
+   [
+    2.3133117538793937,
+    102.31936167495873
+   ],
+   [
+    2.3142965961206063,
+    102.31936167495873
+   ],
+   [
+    2.3142965961206063,
+    102.31863794504129
+   ],
+   [
+    2.3133117538793937,
+    102.31863794504129
+   ]
+  ],
+  "bbox": {
+   "min_lat": 2.3133117538793937,
+   "min_lon": 102.31863794504129,
+   "max_lat": 2.3142965961206063,
+   "max_lon": 102.31936167495873
+  },
+  "area_m2": 8766.45,
+  "polygon_closed_geojson_lonlat": [
+   [
+    102.31936167495873,
+    2.3133117538793937
+   ],
+   [
+    102.31936167495873,
+    2.3142965961206063
+   ],
+   [
+    102.31863794504129,
+    2.3142965961206063
+   ],
+   [
+    102.31863794504129,
+    2.3133117538793937
+   ],
+   [
+    102.31936167495873,
+    2.3133117538793937
+   ]
+  ]
+ },
+ "active_tracks": [
+  {
+   "track_id": 21,
+   "label": "Track #21",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.6304,
+   "mean_confidence": 0.6304,
+   "latitude": 2.3138510953887224,
+   "longitude": 102.3189632178446,
+   "raw_latitude": 2.3138510953887224,
+   "raw_longitude": 102.3189632178446,
+   "filtered_sigma_m": [
+    1.5830902580218262,
+    1.5830902580218262
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 23,
+   "last_frame": 23,
+   "width_m": 0.43573025094271356,
+   "length_m": 0.7940707087074578,
+   "a_panel_id_candidate": "P002"
+  },
+  {
+   "track_id": 22,
+   "label": "Track #22",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.5657,
+   "mean_confidence": 0.5657,
+   "latitude": 2.313930795191859,
+   "longitude": 102.3190313077029,
+   "raw_latitude": 2.313930795191859,
+   "raw_longitude": 102.3190313077029,
+   "filtered_sigma_m": [
+    1.6070106132382835,
+    1.6070106132382835
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 23,
+   "last_frame": 23,
+   "width_m": 0.9485506691175418,
+   "length_m": 2.2351129045062104,
+   "a_panel_id_candidate": "P003"
+  },
+  {
+   "track_id": 23,
+   "label": "Track #23",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.7742,
+   "mean_confidence": 0.7742,
+   "latitude": 2.3138626410845635,
+   "longitude": 102.31898309748124,
+   "raw_latitude": 2.3138626410845635,
+   "raw_longitude": 102.31898309748124,
+   "filtered_sigma_m": [
+    1.5311213288381171,
+    1.5311213288381171
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 23,
+   "last_frame": 23,
+   "width_m": 0.6553478832794203,
+   "length_m": 0.7797938265188777,
+   "a_panel_id_candidate": "P004"
+  },
+  {
+   "track_id": 24,
+   "label": "Track #24",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.6508,
+   "mean_confidence": 0.6508,
+   "latitude": 2.3138528748971456,
+   "longitude": 102.31897544431664,
+   "raw_latitude": 2.3138528748971456,
+   "raw_longitude": 102.31897544431664,
+   "filtered_sigma_m": [
+    1.555773263529832,
+    1.555773263529832
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 23,
+   "last_frame": 23,
+   "width_m": 0.39043379583222093,
+   "length_m": 0.474654524137173,
+   "a_panel_id_candidate": "P005"
+  },
+  {
+   "track_id": 25,
+   "label": "Track #25",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.5094,
+   "mean_confidence": 0.5094,
+   "latitude": 2.313855007742104,
+   "longitude": 102.3189789705069,
+   "raw_latitude": 2.313855007742104,
+   "raw_longitude": 102.3189789705069,
+   "filtered_sigma_m": [
+    1.5468954196174367,
+    1.5468954196174367
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 23,
+   "last_frame": 23,
+   "width_m": 0.32287055007933413,
+   "length_m": 0.5214328035712137,
+   "a_panel_id_candidate": "P006"
+  },
+  {
+   "track_id": 26,
+   "label": "Track #26",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.7046,
+   "mean_confidence": 0.7046,
+   "latitude": 2.3138441124636007,
+   "longitude": 102.31896293677407,
+   "raw_latitude": 2.3138441124636007,
+   "raw_longitude": 102.31896293677407,
+   "filtered_sigma_m": [
+    1.597652237041134,
+    1.597652237041134
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 23,
+   "last_frame": 23,
+   "width_m": 0.3618589344563675,
+   "length_m": 0.503135147992975,
+   "a_panel_id_candidate": "P007"
+  },
+  {
+   "track_id": 27,
+   "label": "Track #27",
+   "class_id": 0,
+   "class_name": "solar_panel",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.25,
+   "mean_confidence": 0.25,
+   "latitude": 2.313844331784432,
+   "longitude": 102.31897437275285,
+   "raw_latitude": 2.313844331784432,
+   "raw_longitude": 102.31897437275285,
+   "filtered_sigma_m": [
+    1.5742547405266745,
+    1.5742547405266745
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 23,
+   "last_frame": 23,
+   "width_m": 0.29413738694727487,
+   "length_m": 0.39836333823722136,
+   "a_panel_id_candidate": "P008"
+  },
+  {
+   "track_id": 28,
+   "label": "Track #28",
+   "class_id": 0,
+   "class_name": "solar_panel",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.6425,
+   "mean_confidence": 0.6425,
+   "latitude": 2.313968104969964,
+   "longitude": 102.31905952702326,
+   "raw_latitude": 2.313968104969964,
+   "raw_longitude": 102.31905952702326,
+   "filtered_sigma_m": [
+    1.8166688545131775,
+    1.8166688545131775
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 23,
+   "last_frame": 23,
+   "width_m": 0.5274910172545904,
+   "length_m": 1.8795833333200498,
+   "a_panel_id_candidate": "P009"
+  },
+  {
+   "track_id": 29,
+   "label": "Track #29",
+   "class_id": 0,
+   "class_name": "solar_panel",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.25,
+   "mean_confidence": 0.25,
+   "latitude": 2.3139604167220944,
+   "longitude": 102.31905620277328,
+   "raw_latitude": 2.3139604167220944,
+   "raw_longitude": 102.31905620277328,
+   "filtered_sigma_m": [
+    1.7723998369657692,
+    1.7723998369657692
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 23,
+   "last_frame": 23,
+   "width_m": 0.19077807567397023,
+   "length_m": 0.6933453910150154,
+   "a_panel_id_candidate": "P010"
+  },
+  {
+   "track_id": 30,
+   "label": "Track #30",
+   "class_id": 0,
+   "class_name": "solar_panel",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.25,
+   "mean_confidence": 0.25,
+   "latitude": 2.3138462456647875,
+   "longitude": 102.31897184968349,
+   "raw_latitude": 2.3138462456647875,
+   "raw_longitude": 102.31897184968349,
+   "filtered_sigma_m": [
+    1.5745616465552552,
+    1.5745616465552552
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 23,
+   "last_frame": 23,
+   "width_m": 0.15876337156869022,
+   "length_m": 0.3165502096208459,
+   "a_panel_id_candidate": "P011"
+  },
+  {
+   "track_id": 31,
+   "label": "Track #31",
+   "class_id": 0,
+   "class_name": "solar_panel",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.25,
+   "mean_confidence": 0.25,
+   "latitude": 2.3138995617066267,
+   "longitude": 102.31901906846034,
+   "raw_latitude": 2.3138995617066267,
+   "raw_longitude": 102.31901906846034,
+   "filtered_sigma_m": [
+    1.5276138958506316,
+    1.5276138958506316
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 23,
+   "last_frame": 23,
+   "width_m": 0.322999968608074,
+   "length_m": 0.6021200092031207,
+   "a_panel_id_candidate": "P012"
+  },
+  {
+   "track_id": 32,
+   "label": "Track #32",
+   "class_id": 0,
+   "class_name": "solar_panel",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.25,
+   "mean_confidence": 0.25,
+   "latitude": 2.3138628177876543,
+   "longitude": 102.31898801071841,
+   "raw_latitude": 2.3138628177876543,
+   "raw_longitude": 102.31898801071841,
+   "filtered_sigma_m": [
+    1.5258825272753684,
+    1.5258825272753684
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 23,
+   "last_frame": 23,
+   "width_m": 0.1633482520426354,
+   "length_m": 0.2897805914382144,
+   "a_panel_id_candidate": "P014"
+  },
+  {
+   "track_id": 33,
+   "label": "Track #33",
+   "class_id": 0,
+   "class_name": "solar_panel",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.25,
+   "mean_confidence": 0.25,
+   "latitude": 2.313960146168379,
+   "longitude": 102.31905557157035,
+   "raw_latitude": 2.313960146168379,
+   "raw_longitude": 102.31905557157035,
+   "filtered_sigma_m": [
+    1.76938428890379,
+    1.76938428890379
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 23,
+   "last_frame": 23,
+   "width_m": 0.2178551512110799,
+   "length_m": 0.6325019153050978,
+   "a_panel_id_candidate": "P015"
+  },
+  {
+   "track_id": 16,
+   "label": "Track #16",
+   "class_id": 0,
+   "class_name": "solar_panel",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.25,
+   "mean_confidence": 0.25,
+   "latitude": 2.3137753144795243,
+   "longitude": 102.31897241686609,
+   "raw_latitude": 2.3137753144795243,
+   "raw_longitude": 102.31897241686609,
+   "filtered_sigma_m": [
+    1.5312491901187761,
+    1.5312491901187761
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 12,
+   "last_frame": 12,
+   "width_m": 1.074807187001214,
+   "length_m": 2.3589065436111762,
+   "a_panel_id_candidate": "P001"
+  },
+  {
+   "track_id": 17,
+   "label": "Track #17",
+   "class_id": 0,
+   "class_name": "solar_panel",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.25,
+   "mean_confidence": 0.25,
+   "latitude": 2.313808931229187,
+   "longitude": 102.31896652569763,
+   "raw_latitude": 2.313808931229187,
+   "raw_longitude": 102.31896652569763,
+   "filtered_sigma_m": [
+    1.5606497185064845,
+    1.5606497185064845
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 12,
+   "last_frame": 12,
+   "width_m": 0.6662400333172491,
+   "length_m": 1.4118696984497867,
+   "a_panel_id_candidate": "P002"
+  },
+  {
+   "track_id": 18,
+   "label": "Track #18",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.8798,
+   "mean_confidence": 0.8798,
+   "latitude": 2.3138331319394547,
+   "longitude": 102.31896017557084,
+   "raw_latitude": 2.3138331319394547,
+   "raw_longitude": 102.31896017557084,
+   "filtered_sigma_m": [
+    1.6269650542534373,
+    1.6269650542534373
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 12,
+   "last_frame": 12,
+   "width_m": 0.5822704603290563,
+   "length_m": 0.6499205995873991,
+   "a_panel_id_candidate": "P003"
+  },
+  {
+   "track_id": 19,
+   "label": "Track #19",
+   "class_id": 0,
+   "class_name": "solar_panel",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.25,
+   "mean_confidence": 0.25,
+   "latitude": 2.313823723342348,
+   "longitude": 102.31895719690579,
+   "raw_latitude": 2.313823723342348,
+   "raw_longitude": 102.31895719690579,
+   "filtered_sigma_m": [
+    1.609301818317709,
+    1.609301818317709
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 12,
+   "last_frame": 12,
+   "width_m": 1.2185030823350314,
+   "length_m": 2.8545080513880032,
+   "a_panel_id_candidate": "P004"
+  },
+  {
+   "track_id": 20,
+   "label": "Track #20",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.7528,
+   "mean_confidence": 0.7528,
+   "latitude": 2.313820718110641,
+   "longitude": 102.31896736488747,
+   "raw_latitude": 2.313820718110641,
+   "raw_longitude": 102.31896736488747,
+   "filtered_sigma_m": [
+    1.5811807991358442,
+    1.5811807991358442
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 12,
+   "last_frame": 12,
+   "width_m": 0.5736562217991805,
+   "length_m": 1.1950845011488778,
+   "a_panel_id_candidate": "P005"
+  },
+  {
+   "track_id": 11,
+   "label": "Track #11",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.7725,
+   "mean_confidence": 0.7725,
+   "latitude": 2.313693881521104,
+   "longitude": 102.31900737195221,
+   "raw_latitude": 2.313693881521104,
+   "raw_longitude": 102.31900737195221,
+   "filtered_sigma_m": [
+    1.5434374061653675,
+    1.5434374061653675
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 6,
+   "last_frame": 6,
+   "width_m": 0.511783640550257,
+   "length_m": 0.7980645934343729,
+   "a_panel_id_candidate": "P001"
+  },
+  {
+   "track_id": 12,
+   "label": "Track #12",
+   "class_id": 0,
+   "class_name": "solar_panel",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.25,
+   "mean_confidence": 0.25,
+   "latitude": 2.3137012623402176,
+   "longitude": 102.31899993127946,
+   "raw_latitude": 2.3137012623402176,
+   "raw_longitude": 102.31899993127946,
+   "filtered_sigma_m": [
+    1.5297346508434249,
+    1.5297346508434249
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 6,
+   "last_frame": 6,
+   "width_m": 0.565651993772448,
+   "length_m": 0.9943003463840016,
+   "a_panel_id_candidate": "P002"
+  },
+  {
+   "track_id": 13,
+   "label": "Track #13",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.9237,
+   "mean_confidence": 0.9237,
+   "latitude": 2.3137402250192465,
+   "longitude": 102.31898247715036,
+   "raw_latitude": 2.3137402250192465,
+   "raw_longitude": 102.31898247715036,
+   "filtered_sigma_m": [
+    1.5253107627372287,
+    1.5253107627372287
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 6,
+   "last_frame": 6,
+   "width_m": 1.5581326981715196,
+   "length_m": 1.5016466423049737,
+   "a_panel_id_candidate": "P005"
+  },
+  {
+   "track_id": 14,
+   "label": "Track #14",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.7192,
+   "mean_confidence": 0.7192,
+   "latitude": 2.3137120384803755,
+   "longitude": 102.31900031253177,
+   "raw_latitude": 2.3137120384803755,
+   "raw_longitude": 102.31900031253177,
+   "filtered_sigma_m": [
+    1.516452842474195,
+    1.516452842474195
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 6,
+   "last_frame": 6,
+   "width_m": 0.3102232896742148,
+   "length_m": 0.2975704950947195,
+   "a_panel_id_candidate": "P007"
+  },
+  {
+   "track_id": 15,
+   "label": "Track #15",
+   "class_id": 0,
+   "class_name": "solar_panel",
+   "state": "active",
+   "verification_state": "tentative",
+   "confidence": 0.25,
+   "mean_confidence": 0.25,
+   "latitude": 2.3137304330467794,
+   "longitude": 102.31903000962441,
+   "raw_latitude": 2.3137304330467794,
+   "raw_longitude": 102.31903000962441,
+   "filtered_sigma_m": [
+    1.5331126073223758,
+    1.5331126073223758
+   ],
+   "hits": 1,
+   "misses": 0,
+   "first_frame": 6,
+   "last_frame": 6,
+   "width_m": 0.32167481800783493,
+   "length_m": 0.9251087747485738,
+   "a_panel_id_candidate": "P008"
+  },
+  {
+   "track_id": 1,
+   "label": "Track #1",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "lost",
+   "verification_state": "tentative",
+   "confidence": 0.8969,
+   "mean_confidence": 0.8969,
+   "latitude": 2.3137083814314017,
+   "longitude": 102.31904878738219,
+   "raw_latitude": 2.3137083814314017,
+   "raw_longitude": 102.31904878738219,
+   "filtered_sigma_m": [
+    1.6141107299226596,
+    1.6141107299226596
+   ],
+   "hits": 1,
+   "misses": 1,
+   "first_frame": 0,
+   "last_frame": 0,
+   "width_m": 1.0778106257971207,
+   "length_m": 0.774741961170872,
+   "a_panel_id_candidate": "P001"
+  },
+  {
+   "track_id": 2,
+   "label": "Track #2",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "lost",
+   "verification_state": "tentative",
+   "confidence": 0.828,
+   "mean_confidence": 0.828,
+   "latitude": 2.3137053732779704,
+   "longitude": 102.31906214416875,
+   "raw_latitude": 2.3137053732779704,
+   "raw_longitude": 102.31906214416875,
+   "filtered_sigma_m": [
+    1.6505306222869378,
+    1.6505306222869378
+   ],
+   "hits": 1,
+   "misses": 1,
+   "first_frame": 0,
+   "last_frame": 0,
+   "width_m": 0.9428818019738677,
+   "length_m": 0.6887401773144094,
+   "a_panel_id_candidate": "P002"
+  },
+  {
+   "track_id": 3,
+   "label": "Track #3",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "lost",
+   "verification_state": "tentative",
+   "confidence": 0.8168,
+   "mean_confidence": 0.8168,
+   "latitude": 2.313734017123034,
+   "longitude": 102.31906308409216,
+   "raw_latitude": 2.313734017123034,
+   "raw_longitude": 102.31906308409216,
+   "filtered_sigma_m": [
+    1.7262282285484054,
+    1.7262282285484054
+   ],
+   "hits": 1,
+   "misses": 1,
+   "first_frame": 0,
+   "last_frame": 0,
+   "width_m": 1.8116662739389902,
+   "length_m": 0.9236664099921542,
+   "a_panel_id_candidate": "P003"
+  },
+  {
+   "track_id": 4,
+   "label": "Track #4",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "lost",
+   "verification_state": "tentative",
+   "confidence": 0.8429,
+   "mean_confidence": 0.8429,
+   "latitude": 2.313737853877103,
+   "longitude": 102.31904785848991,
+   "raw_latitude": 2.313737853877103,
+   "raw_longitude": 102.31904785848991,
+   "filtered_sigma_m": [
+    1.692890696297309,
+    1.692890696297309
+   ],
+   "hits": 1,
+   "misses": 1,
+   "first_frame": 0,
+   "last_frame": 0,
+   "width_m": 0.5362291153914474,
+   "length_m": 0.7294198772252289,
+   "a_panel_id_candidate": "P004"
+  },
+  {
+   "track_id": 5,
+   "label": "Track #5",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "lost",
+   "verification_state": "tentative",
+   "confidence": 0.7409,
+   "mean_confidence": 0.7409,
+   "latitude": 2.3136859199685804,
+   "longitude": 102.31903614021692,
+   "raw_latitude": 2.3136859199685804,
+   "raw_longitude": 102.31903614021692,
+   "filtered_sigma_m": [
+    1.5524794344546997,
+    1.5524794344546997
+   ],
+   "hits": 1,
+   "misses": 1,
+   "first_frame": 0,
+   "last_frame": 0,
+   "width_m": 1.0169176577234664,
+   "length_m": 0.647511577797595,
+   "a_panel_id_candidate": "P005"
+  },
+  {
+   "track_id": 6,
+   "label": "Track #6",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "lost",
+   "verification_state": "tentative",
+   "confidence": 0.6468,
+   "mean_confidence": 0.6468,
+   "latitude": 2.313716916062207,
+   "longitude": 102.3190556962964,
+   "raw_latitude": 2.313716916062207,
+   "raw_longitude": 102.3190556962964,
+   "filtered_sigma_m": [
+    1.6533174410285527,
+    1.6533174410285527
+   ],
+   "hits": 1,
+   "misses": 1,
+   "first_frame": 0,
+   "last_frame": 0,
+   "width_m": 0.5246187065155143,
+   "length_m": 2.222132764420655,
+   "a_panel_id_candidate": "P006"
+  },
+  {
+   "track_id": 7,
+   "label": "Track #7",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "lost",
+   "verification_state": "tentative",
+   "confidence": 0.5902,
+   "mean_confidence": 0.5902,
+   "latitude": 2.3137706482066935,
+   "longitude": 102.31900020866405,
+   "raw_latitude": 2.3137706482066935,
+   "raw_longitude": 102.31900020866405,
+   "filtered_sigma_m": [
+    1.7731804866978622,
+    1.7731804866978622
+   ],
+   "hits": 1,
+   "misses": 2,
+   "first_frame": 0,
+   "last_frame": 0,
+   "width_m": 0.45101878571161036,
+   "length_m": 0.28861035112836647,
+   "a_panel_id_candidate": "P007"
+  },
+  {
+   "track_id": 8,
+   "label": "Track #8",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "lost",
+   "verification_state": "tentative",
+   "confidence": 0.691,
+   "mean_confidence": 0.691,
+   "latitude": 2.313767328490851,
+   "longitude": 102.31900033450064,
+   "raw_latitude": 2.313767328490851,
+   "raw_longitude": 102.31900033450064,
+   "filtered_sigma_m": [
+    1.7563614713605178,
+    1.7563614713605178
+   ],
+   "hits": 1,
+   "misses": 2,
+   "first_frame": 0,
+   "last_frame": 0,
+   "width_m": 0.5351415499522795,
+   "length_m": 0.889638655099618,
+   "a_panel_id_candidate": "P008"
+  },
+  {
+   "track_id": 9,
+   "label": "Track #9",
+   "class_id": 2,
+   "class_name": "damaged",
+   "state": "lost",
+   "verification_state": "tentative",
+   "confidence": 0.5673,
+   "mean_confidence": 0.5673,
+   "latitude": 2.313769490237316,
+   "longitude": 102.31900020864383,
+   "raw_latitude": 2.313769490237316,
+   "raw_longitude": 102.31900020864383,
+   "filtered_sigma_m": [
+    1.7672599432045446,
+    1.7672599432045446
+   ],
+   "hits": 1,
+   "misses": 2,
+   "first_frame": 0,
+   "last_frame": 0,
+   "width_m": 0.5071903955058154,
+   "length_m": 0.47947536083600256,
+   "a_panel_id_candidate": "P009"
+  },
+  {
+   "track_id": 10,
+   "label": "Track #10",
+   "class_id": 0,
+   "class_name": "solar_panel",
+   "state": "lost",
+   "verification_state": "tentative",
+   "confidence": 0.25,
+   "mean_confidence": 0.25,
+   "latitude": 2.313771249440561,
+   "longitude": 102.3189961568789,
+   "raw_latitude": 2.313771249440561,
+   "raw_longitude": 102.3189961568789,
+   "filtered_sigma_m": [
+    1.7766945097516496,
+    1.7766945097516496
+   ],
+   "hits": 1,
+   "misses": 2,
+   "first_frame": 0,
+   "last_frame": 0,
+   "width_m": 0.1693616295417036,
+   "length_m": 0.2891435546175905,
+   "a_panel_id_candidate": "P010"
+  }
+ ],
+ "inventory_summary": {
+  "objects": 33,
+  "by_verification_state": {
+   "tentative": 33
+  },
+  "panels": 33,
+  "defects": 0
+ },
+ "verified_inventory": [],
+ "defects": [],
+ "missing_panel_candidates": [],
+ "spatial_anomalies": {
+  "isolated_detections": [
+   {
+    "north_m": -7.071338548098735,
+    "east_m": -1.9279214018733282,
+    "latitude": 2.3137402250192465,
+    "longitude": 102.31898247715036,
+    "reason": "no neighbouring panel within 2.96 m"
+   },
+   {
+    "north_m": 14.001165177967952,
+    "east_m": 3.5034686575476703,
+    "latitude": 2.313930795191859,
+    "longitude": 102.3190313077029,
+    "reason": "no neighbouring panel within 2.96 m"
+   },
+   {
+    "north_m": 10.547488640250759,
+    "east_m": 2.142105802966177,
+    "latitude": 2.3138995617066267,
+    "longitude": 102.31901906846034,
+    "reason": "no neighbouring panel within 2.96 m"
+   }
+  ],
+  "outliers": [],
+  "defect_clusters": [],
+  "isolated_defects": []
+ },
+ "solar_grid": {
+  "status": "insufficient_evidence",
+  "reason": "only 45% of panels sit on a regular grid (need 60%); grid geometry unreliable",
+  "grid": {
+   "along_axis_bearing_deg": 26.34384036134636,
+   "across_axis_bearing_deg": 116.34384036134637,
+   "pitch_along_m": 1.8236272615365872,
+   "pitch_across_m": 1.1656856671351188,
+   "lattice_inlier_fraction": 0.45454545454545453,
+   "orientation_inlier_fraction": 0.1794871794871795,
+   "pitch_source": "configured",
+   "mission_heading_deg": 0.0
+  },
+  "expected_panel_count": null,
+  "detected_panel_count": 33,
+  "clusters": [
+   {
+    "cluster": 0,
+    "panels": 7
+   },
+   {
+    "cluster": 1,
+    "panels": 5
+   },
+   {
+    "cluster": 2,
+    "panels": 3
+   },
+   {
+    "cluster": 3,
+    "panels": 12
+   },
+   {
+    "cluster": 4,
+    "panels": 3
+   }
+  ],
+  "uncovered_expected_cells": 0,
+  "notes": []
+ },
+ "coverage": {
+  "cell_m": 1.0,
+  "aoi_cells": 8720,
+  "covered_fraction": 0.06513761467889909,
+  "covered_3plus_frames_fraction": 0.003096330275229358,
+  "mean_views_over_covered": 1.5352112676056338
+ },
+ "statistics": {
+  "processing": {
+   "frames_received": 6,
+   "frames_processed": 4,
+   "skipped_non_solar": 2,
+   "skipped_low_scene_confidence": 0,
+   "skipped_outside_aoi": 0,
+   "skipped_invalid_telemetry": 0,
+   "frames_without_detections": 0,
+   "skipped_horizon_gate": 0,
+   "skipped_not_processed": 0,
+   "skipped_out_of_order": 0,
+   "skipped_mission_mismatch": 0,
+   "rejected_invalid_packet": 0,
+   "inconsistent_frame_status": 0,
+   "unknown_classification_method": 0,
+   "telemetry_interpolated": 0,
+   "telemetry_extrapolated": 0,
+   "detections_in": 38,
+   "detections_used": 38,
+   "detections_dropped_over_limit": 0,
+   "detections_rejected_low_conf": 0,
+   "detections_rejected_malformed": 0,
+   "detections_rejected_georef": 0
+  },
+  "tracker": {
+   "assoc_calls": 4,
+   "pairs_evaluated": 0,
+   "tracks_created": 33,
+   "tracks_expired": 0,
+   "tracks_evicted": 0,
+   "archive_dropped": 0,
+   "truncated_unmatched": 5
+  },
+  "georeferencing": {
+   "rotation_builds": 4,
+   "ground_rays": 230
+  },
+  "active_tracks": 33,
+  "archived_tracks": 0,
+  "drone_speed_estimate_mps": 1.6565367172760381
+ },
+ "classification_rejections": {
+  "skipped_non_solar": 2,
+  "skipped_low_scene_confidence": 0
+ },
+ "gate_counters": {
+  "skipped_non_solar": 2,
+  "skipped_low_scene_confidence": 0,
+  "skipped_outside_aoi": 0,
+  "skipped_invalid_telemetry": 0,
+  "skipped_horizon_gate": 0,
+  "frames_without_detections": 0
+ },
+ "accuracy_note": "positions are a-priori error-budget estimates, not measured accuracy; verify against surveyed points"
+}

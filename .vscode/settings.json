@@ -1,0 +1,17 @@
+{
+  "python.analysis.extraPaths": [
+    "./module_a",
+    "./module_b",
+    "./module_c",
+    "./module_d",
+    "./pipeline",
+    "./dashboard",
+    "./dashboard/components",
+    "./dashboard/services",
+    "./dashboard/views",
+    "."
+  ],
+  "files.readonlyInclude": {
+    "{**/.c4z/.extsrcs/*.PROTSYM.cbl,**/.c4z/.extsrcs/*.PROTSYM.listing}": true
+  }
+}

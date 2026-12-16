@@ -1,0 +1,51 @@
+{
+  "mission_id": "REAL_001",
+  "aoi": {
+    "target_lat": 2.313804175,
+    "target_lon": 102.31899981000001,
+    "area_width_m": 80.5,
+    "area_length_m": 108.9,
+    "grid_heading_deg": 0.0,
+    "polygon": null
+  },
+  "survey": {
+    "altitude_m": 12.0,
+    "target_gsd_cm_px": null,
+    "forward_overlap": 0.8,
+    "side_overlap": 0.7,
+    "drone_speed_mps": 1.99,
+    "camera_fps": 0.333,
+    "exposure_s": 0.001,
+    "altitude_min_m": 5.0,
+    "altitude_max_m": 34.3,
+    "max_motion_blur_px": 0.5,
+    "min_panel_pixels": 30
+  },
+  "camera": {
+    "focal_length_mm": 10.0,
+    "sensor_width_mm": 13.2,
+    "sensor_height_mm": 13.2,
+    "image_w": 640,
+    "image_h": 640,
+    "cx": null,
+    "cy": null,
+    "image_x_across_track": true
+  },
+  "solar_array": {
+    "panel_width_m": 1.0,
+    "panel_length_m": 1.7,
+    "panel_pitch_x_m": 1.15,
+    "panel_pitch_y_m": 1.85,
+    "panel_tilt_deg": null,
+    "mount_height_m": 0.0
+  },
+  "processing": {
+    "min_scene_conf": 0.5,
+    "min_gimbal_pitch_deg": -25.0,
+    "max_detections_per_frame": 300,
+    "max_active_tracks": 3000,
+    "max_obs_per_track": 12,
+    "max_telemetry_skew_s": 0.25,
+    "min_detection_conf": 0.25
+  }
+}

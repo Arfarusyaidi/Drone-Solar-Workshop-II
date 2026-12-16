@@ -1,0 +1,669 @@
+#!/usr/bin/env python3
+"""
+MODULE A PIPELINE - two-stage YOLO26n cascade + direct module_b bridge
+=======================================================================
+Extracted from ``Solar_AI_Environment.ipynb`` (``inspect_solar_panels``) so that the notebook logic
+runs from scripts, CLI pipelines, and the Mission Control dashboard, wired directly to ``module_b``.
+
+    Model 1  solar_panel_model_best.pt   single class "solar-panels"  -> panel bounding boxes
+    Model 2  solar_defect_model_best.pt  7 classes, run on every panel crop -> condition
+
+Condition mapping (identical to the notebook; Snow is excluded)
+    Non Defective                                   -> Normal
+    Bird Drop, Dusty                                -> Dirty or soiled
+    Defective, Electrical Damage, Physical Damage   -> Damaged
+    Snow / best prediction below threshold / none   -> Uncertain (condition = None)
+
+Real-data modes (no synthetic detections are ever created here)
+    A. Direct image inference      ModuleAInference.infer(image, conf=..., condition_conf=...)
+    B. Batch results adapter       results_json_to_packets(...)   -> Module B "1.0" packets
+    C. Direct Module A -> B stream stream_to_module_b(...)        -> ModuleBEdge (module_b)
+
+Honest limits
+    * There is NO separate scene pre-classifier in this repository. The packet "classification" block is
+      derived from Model 1 only: ``solar_grid`` if at least one panel was detected, else ``non_solar``.
+      ``method`` and ``scene_confidence`` are left null so Module B does not gate on a number nobody measured.
+    * ``module_a_all_results.json`` stores only the Model 2 confidence, not Model 1's. When a detection comes
+      from that file, Model 1's confidence is unknown; it is known to be >= MODEL1_CONF (the threshold used
+      when the file was produced). See ``detection_confidence`` for exactly what is sent to Module B.
+
+Heavy libraries (torch, ultralytics, cv2, PIL) are imported lazily, so the packet adapter works without them.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime as dt
+import io
+import json
+import math
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+MOD_B_DIR = ROOT / "module_b"
+PANEL_WEIGHTS = HERE / "solar_panel_model_best.pt"
+DEFECT_WEIGHTS = HERE / "solar_defect_model_best.pt"
+DEFAULT_RESULTS_JSON = HERE / "module_a_all_results.json"
+
+SCHEMA_VERSION = "1.0"
+DEFAULT_EPOCH_S = 1_700_000_000.0     # recorded telemetry starts at t=0 s; Module B needs a positive timestamp
+
+# default thresholds from the notebook's inspect_solar_panels()
+MODEL1_CONF = 0.25
+MODEL2_CONF = 0.10
+CONDITION_CONF = 0.50
+
+CONDITION_MAPPING: Dict[str, Optional[str]] = {
+    "Non Defective": "Normal",
+    "Bird Drop": "Dirty or soiled",
+    "Dusty": "Dirty or soiled",
+    "Defective": "Damaged",
+    "Electrical Damage": "Damaged",
+    "Physical Damage": "Damaged",
+    "Snow": None,
+}
+
+# Module A condition -> (class_id, class_name) understood by module_b_edge.DEFAULT_SEVERITY / condition_of()
+B_CLASS: Dict[Optional[str], Tuple[int, str]] = {
+    "Normal": (0, "solar_panel"),
+    "Dirty or soiled": (1, "dirty"),
+    "Damaged": (2, "damaged"),
+    None: (0, "solar_panel"),          # Uncertain: still a detected panel, condition kept in metadata
+}
+
+
+def load_mod_b_module():
+    """Import module_b/module_b_edge.py without modifying it."""
+    if str(MOD_B_DIR) not in sys.path:
+        sys.path.insert(0, str(MOD_B_DIR))
+    import module_b_edge as mod_b
+    return mod_b
+
+
+# --------------------------------------------------------------------------- #
+# Direct inference (Model 1 -> crop -> Model 2)
+# --------------------------------------------------------------------------- #
+class ModuleAInference:
+    """Loads both .pt weights once (CUDA if available, else CPU) and runs the cascade."""
+
+    def __init__(self, panel_weights: Path = PANEL_WEIGHTS, defect_weights: Path = DEFECT_WEIGHTS,
+                 device: Optional[str] = None) -> None:
+        import torch
+        from ultralytics import YOLO
+        for w in (panel_weights, defect_weights):
+            if not Path(w).is_file():
+                raise FileNotFoundError(f"Module A weights not found: {w}")
+        self.device = device or ("cuda:0" if torch.cuda.is_available() else "cpu")
+        self.panel_model = YOLO(str(panel_weights))
+        self.condition_model = YOLO(str(defect_weights))
+        self.panel_names = dict(self.panel_model.names)
+        self.condition_names = dict(self.condition_model.names)
+
+    @staticmethod
+    def _read(image: Any):
+        import cv2
+        if isinstance(image, (str, Path)):
+            arr = cv2.imread(str(image))
+            if arr is None:
+                raise ValueError(f"Could not read image: {image}")
+            return arr
+        return image                      # assumed BGR ndarray
+
+    def infer(self, image: Any, image_id: str = "image", conf: float = MODEL1_CONF,
+              condition_conf: float = CONDITION_CONF, model2_conf: float = MODEL2_CONF) -> Dict[str, Any]:
+        """Run the cascade on one image (path or BGR array). Same structure as module_a_all_results.json,
+        plus ``image_size`` and, per detection, ``model1_confidence`` / ``condition_detail``."""
+        conf = float(max(0.01, min(0.99, conf)))
+        condition_conf = float(max(0.01, min(0.99, condition_conf)))
+        model2_conf = float(max(0.01, min(condition_conf, model2_conf)))
+        img = self._read(image)
+        height, width = img.shape[:2]
+        panel_res = self.panel_model.predict(source=img, imgsz=640, conf=conf, device=self.device, verbose=False)
+        detections: List[Dict[str, Any]] = []
+        for i, box in enumerate(panel_res[0].boxes):
+            x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
+            x1 = max(0, min(x1, width - 1))
+            y1 = max(0, min(y1, height - 1))
+            x2 = max(x1 + 1, min(x2, width))
+            y2 = max(y1 + 1, min(y2, height))
+            crop = img[y1:y2, x1:x2]
+            if crop.size == 0:
+                continue
+            cond_res = self.condition_model.predict(source=crop, imgsz=640, conf=model2_conf, device=self.device,
+                                                    verbose=False)
+            valid: List[Tuple[str, float, str]] = []
+            for cb in cond_res[0].boxes:
+                detail = self.condition_names[int(cb.cls[0])]
+                mapped = CONDITION_MAPPING.get(detail)
+                if mapped is not None:                       # Snow (None) is ignored
+                    valid.append((mapped, float(cb.conf[0]), detail))
+            final_condition, status, cond_conf, detail_name = None, "Uncertain", 0.0, None
+            if valid:
+                best, cond_conf, detail_name = max(valid, key=lambda v: v[1])
+                if cond_conf >= condition_conf:
+                    final_condition, status = best, "Classified"
+            detections.append({
+                "panel_id": f"P{i + 1:03d}", "condition": final_condition, "status": status,
+                "confidence": round(cond_conf, 4), "bounding_box": [x1, y1, x2, y2],
+                "model1_confidence": round(float(box.conf[0]), 4), "condition_detail": detail_name,
+            })
+        return {"image_id": Path(str(image_id)).stem if isinstance(image, (str, Path)) else str(image_id),
+                "image_size": [int(width), int(height)], "detections": detections,
+                "thresholds": {"model1_conf": conf, "model2_conf": model2_conf, "condition_conf": condition_conf}}
+
+
+# --------------------------------------------------------------------------- #
+# Real image EXIF / DJI XMP metadata extractor (GPS, AGL altitude, gimbal, camera)
+# --------------------------------------------------------------------------- #
+def _rat_to_float(v: Any) -> Optional[float]:
+    if v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) if math.isfinite(float(v)) else None
+    if hasattr(v, "numerator") and hasattr(v, "denominator"):
+        return float(v.numerator) / float(v.denominator) if v.denominator else None
+    if isinstance(v, (tuple, list)) and len(v) == 2:
+        num, den = v
+        return float(num) / float(den) if den else None
+    try:
+        val = float(v)
+        return val if math.isfinite(val) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _dms_to_deg(dms: Any, ref: Optional[str]) -> Optional[float]:
+    if not isinstance(dms, (tuple, list)) or len(dms) < 3:
+        return None
+    d, m, s = _rat_to_float(dms[0]), _rat_to_float(dms[1]), _rat_to_float(dms[2])
+    if d is None or m is None or s is None:
+        return None
+    deg = d + m / 60.0 + s / 3600.0
+    if isinstance(ref, (bytes, bytearray)):
+        ref = ref.decode("ascii", errors="ignore")
+    if isinstance(ref, str) and ref.strip().upper().startswith(("S", "W")):
+        deg = -deg
+    return deg
+
+
+_XMP_TAG_RE = {
+    "rel_alt": re.compile(r"drone-dji:RelativeAltitude=[\"']([+-]?\d+(?:\.\d+)?)[\"']|"
+                          r"<drone-dji:RelativeAltitude>([+-]?\d+(?:\.\d+)?)</drone-dji:RelativeAltitude>"),
+    "flight_yaw": re.compile(r"drone-dji:FlightYawDegree=[\"']([+-]?\d+(?:\.\d+)?)[\"']|"
+                             r"<drone-dji:FlightYawDegree>([+-]?\d+(?:\.\d+)?)</drone-dji:FlightYawDegree>"),
+    "flight_pitch": re.compile(r"drone-dji:FlightPitchDegree=[\"']([+-]?\d+(?:\.\d+)?)[\"']|"
+                               r"<drone-dji:FlightPitchDegree>([+-]?\d+(?:\.\d+)?)</drone-dji:FlightPitchDegree>"),
+    "flight_roll": re.compile(r"drone-dji:FlightRollDegree=[\"']([+-]?\d+(?:\.\d+)?)[\"']|"
+                              r"<drone-dji:FlightRollDegree>([+-]?\d+(?:\.\d+)?)</drone-dji:FlightRollDegree>"),
+    "gimbal_yaw": re.compile(r"drone-dji:GimbalYawDegree=[\"']([+-]?\d+(?:\.\d+)?)[\"']|"
+                             r"<drone-dji:GimbalYawDegree>([+-]?\d+(?:\.\d+)?)</drone-dji:GimbalYawDegree>"),
+    "gimbal_pitch": re.compile(r"drone-dji:GimbalPitchDegree=[\"']([+-]?\d+(?:\.\d+)?)[\"']|"
+                               r"<drone-dji:GimbalPitchDegree>([+-]?\d+(?:\.\d+)?)</drone-dji:GimbalPitchDegree>"),
+    "gimbal_roll": re.compile(r"drone-dji:GimbalRollDegree=[\"']([+-]?\d+(?:\.\d+)?)[\"']|"
+                              r"<drone-dji:GimbalRollDegree>([+-]?\d+(?:\.\d+)?)</drone-dji:GimbalRollDegree>"),
+    "xmp_lat": re.compile(r"drone-dji:GpsLatitude=[\"']([+-]?\d+(?:\.\d+)?)[\"']|"
+                          r"<drone-dji:GpsLatitude>([+-]?\d+(?:\.\d+)?)</drone-dji:GpsLatitude>"),
+    "xmp_lon": re.compile(r"drone-dji:GpsLongitude=[\"']([+-]?\d+(?:\.\d+)?)[\"']|"
+                          r"<drone-dji:GpsLongitude>([+-]?\d+(?:\.\d+)?)</drone-dji:GpsLongitude>"),
+}
+
+
+def extract_image_metadata(source: Union[str, Path, bytes, bytearray]) -> Dict[str, Any]:
+    """Read real EXIF GPS / focal-length and DJI XMP drone attitude/gimbal tags from an image file or bytes.
+    Never invents missing values: only tags present in the image are returned."""
+    from PIL import Image
+    raw_bytes: bytes
+    if isinstance(source, (str, Path)):
+        raw_bytes = Path(source).read_bytes()
+    else:
+        raw_bytes = bytes(source)
+    out: Dict[str, Any] = {}
+    with Image.open(io.BytesIO(raw_bytes)) as im:
+        out["width"], out["height"] = int(im.width), int(im.height)
+        try:
+            exif = im.getexif()
+        except Exception:
+            exif = None
+        if exif:
+            # Exif sub-IFD (0x8769): DateTimeOriginal (36867), FocalLength (37386)
+            sub = {}
+            try:
+                sub = exif.get_ifd(0x8769) or {}
+            except Exception:
+                sub = {}
+            fl = _rat_to_float(sub.get(37386) or exif.get(37386))
+            if fl and fl > 0:
+                out["focal_length_mm"] = round(fl, 3)
+            dt_raw = sub.get(36867) or exif.get(306)
+            if isinstance(dt_raw, (bytes, bytearray)):
+                dt_raw = dt_raw.decode("ascii", errors="ignore")
+            if isinstance(dt_raw, str):
+                for fmt in ("%Y:%m:%d %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+                    try:
+                        parsed = dt.datetime.strptime(dt_raw.strip().rstrip("\x00"), fmt)
+                        out["timestamp"] = parsed.replace(tzinfo=dt.timezone.utc).timestamp()
+                        break
+                    except ValueError:
+                        continue
+            # GPS sub-IFD (0x8825)
+            gps = {}
+            try:
+                gps = exif.get_ifd(0x8825) or {}
+            except Exception:
+                gps = {}
+            if gps:
+                lat = _dms_to_deg(gps.get(2), gps.get(1))
+                lon = _dms_to_deg(gps.get(4), gps.get(3))
+                if lat is not None and lon is not None and (-90.0 <= lat <= 90.0) and (-180.0 <= lon <= 180.0):
+                    out["latitude"] = round(lat, 8)
+                    out["longitude"] = round(lon, 8)
+                    out["gps_source"] = "exif_gps"
+                alt = _rat_to_float(gps.get(6))
+                if alt is not None and alt > 0:
+                    if gps.get(5) in (1, b"\x01"):
+                        alt = -alt
+                    if alt > 0:
+                        out["altitude_m"] = round(alt, 3)
+                        out["altitude_source"] = "exif_gps_altitude"
+        xmp_blob = im.info.get("xmp") or im.info.get("XML:com.adobe.xmp")
+    # Also scan raw header bytes for XMP packet (fast, bounded to first 256 KB)
+    text_xmp = ""
+    if isinstance(xmp_blob, (bytes, bytearray)):
+        text_xmp = xmp_blob.decode("utf-8", errors="ignore")
+    elif isinstance(xmp_blob, str):
+        text_xmp = xmp_blob
+    else:
+        head = raw_bytes[:262_144]
+        start = head.find(b"<x:xmpmeta")
+        if start >= 0:
+            end = head.find(b"</x:xmpmeta>", start)
+            text_xmp = head[start:(end + 12 if end > start else start + 65536)].decode("utf-8", errors="ignore")
+    if text_xmp:
+        vals: Dict[str, float] = {}
+        for key, rx in _XMP_TAG_RE.items():
+            m = rx.search(text_xmp)
+            if m:
+                s = m.group(1) or m.group(2)
+                try:
+                    vals[key] = float(s)
+                except (TypeError, ValueError):
+                    pass
+        if "xmp_lat" in vals and "xmp_lon" in vals and "latitude" not in out:
+            out["latitude"] = round(vals["xmp_lat"], 8)
+            out["longitude"] = round(vals["xmp_lon"], 8)
+            out["gps_source"] = "dji_xmp"
+        if "rel_alt" in vals and vals["rel_alt"] > 0:
+            out["altitude_m"] = round(vals["rel_alt"], 3)
+            out["altitude_source"] = "dji_xmp_agl"
+        for src_k, dst_k in (("flight_yaw", "yaw"), ("flight_pitch", "pitch"), ("flight_roll", "roll"),
+                             ("gimbal_yaw", "gimbal_yaw"), ("gimbal_pitch", "gimbal_pitch"),
+                             ("gimbal_roll", "gimbal_roll")):
+            if src_k in vals:
+                out[dst_k] = round(vals[src_k], 3)
+        if "gimbal_yaw" in vals:
+            out["gimbal_yaw_is_absolute_hint"] = True
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Packet construction (Module A -> Module B, schema "1.0")
+# --------------------------------------------------------------------------- #
+def detection_confidence(det: Mapping[str, Any], fallback_floor: float = MODEL1_CONF) -> Tuple[float, str]:
+    """Confidence sent to Module B for one Module A detection, and where it came from.
+
+    1. Model 1 box confidence when known (direct inference). It is the confidence that the box is a panel, which
+       is what Module B tracks; Model 2 being unsure about the *condition* must not remove a real panel.
+    2. Otherwise (results JSON): the Model 2 confidence when Classified (>= 0.50).
+    3. Otherwise (Uncertain in results JSON): Model 1's threshold MODEL1_CONF, the proven lower bound. Using the
+       Model 2 value (often 0.0-0.4) would make Module B drop real panels below its 0.25 floor.
+    """
+    m1 = det.get("model1_confidence")
+    if isinstance(m1, (int, float)) and m1 > 0:
+        return float(m1), "model1"
+    if det.get("status") == "Classified" and isinstance(det.get("confidence"), (int, float)):
+        return float(det["confidence"]), "model2_classified"
+    return float(fallback_floor), "model1_lower_bound"
+
+
+def b_detection(det: Mapping[str, Any], fallback_floor: float = MODEL1_CONF) -> Dict[str, Any]:
+    """One Module A detection -> Module B detection (object form; bbox in original image pixels)."""
+    cid, cname = B_CLASS.get(det.get("condition"), B_CLASS[None])
+    conf, _ = detection_confidence(det, fallback_floor=fallback_floor)
+    return {"bbox": [float(v) for v in det["bounding_box"]], "confidence": round(conf, 4),
+            "class_id": cid, "class_name": cname, "panel_id": det.get("panel_id")}
+
+
+def build_packet(result: Mapping[str, Any], *, frame_id: int, timestamp: float, pose: Mapping[str, Any],
+                 image_size: Tuple[int, int], mission_id: str, source: str,
+                 fallback_floor: float = MODEL1_CONF) -> Dict[str, Any]:
+    """Strict schema-"1.0" packet for ModuleBEdge.ingest_packet(), plus a ``module_a`` metadata block that
+    Module B ignores and the dashboard uses (original condition, status, both confidences)."""
+    dets = list(result.get("detections", []))
+    meta = []
+    for d in dets:
+        conf, conf_src = detection_confidence(d, fallback_floor=fallback_floor)
+        meta.append({"panel_id": d.get("panel_id"), "condition": d.get("condition"), "status": d.get("status"),
+                     "condition_confidence": d.get("confidence"), "model1_confidence": d.get("model1_confidence"),
+                     "condition_detail": d.get("condition_detail"), "bounding_box": d["bounding_box"],
+                     "confidence_sent_to_module_b": round(conf, 4), "confidence_source": conf_src})
+    has_panels = bool(dets)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "mission_id": mission_id,
+        "frame_id": int(frame_id),
+        "timestamp": float(timestamp),
+        "image": {"width": int(image_size[0]), "height": int(image_size[1])},
+        "frame_status": {"processed": True, "panel_detected": has_panels},
+        "classification": {"method": None, "scene_class": "solar_grid" if has_panels else "non_solar",
+                           "is_solar_pattern": has_panels, "scene_confidence": None, "active_tiles": None,
+                           "derived_from": "model1_detections (no separate scene classifier exists)"},
+        "drone_pose": dict(pose),
+        "detections": [b_detection(d, fallback_floor=fallback_floor) for d in dets],
+        "module_a": {"image_id": result.get("image_id"), "source": source, "detections": meta,
+                     "thresholds": result.get("thresholds")},
+    }
+
+
+def build_unprocessed_packet(*, frame_id: int, timestamp: float, pose: Mapping[str, Any],
+                             image_size: Tuple[int, int], mission_id: str, image_id: str,
+                             source: str, reason: str = "pre_gated_by_module_b") -> Dict[str, Any]:
+    """Schema-"1.0" packet for a frame skipped before running YOLO because ModuleBEdge.should_capture_or_detect(pose)
+    returned False. Module B records telemetry without penalising active tracks."""
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "mission_id": mission_id,
+        "frame_id": int(frame_id),
+        "timestamp": float(timestamp),
+        "image": {"width": int(image_size[0]), "height": int(image_size[1])},
+        "frame_status": {"processed": False, "panel_detected": False},
+        "classification": None,
+        "drone_pose": dict(pose),
+        "detections": [],
+        "module_a": {"image_id": image_id, "source": source, "skipped_reason": reason, "detections": []},
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Telemetry (recorded or user-uploaded CSV stream) and pairing
+# --------------------------------------------------------------------------- #
+_COL_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "Frame_Index": ("frame_index", "frame_id", "frame", "index", "idx"),
+    "Timestamp_s": ("timestamp_s", "time_s", "elapsed_s", "timestamp", "time", "t_s"),
+    "Telemetry_Lat": ("telemetry_lat", "latitude", "lat", "gps_lat", "drone_lat"),
+    "Telemetry_Lon": ("telemetry_lon", "longitude", "lon", "lng", "gps_lon", "drone_lon"),
+    "Telemetry_Alt_AGL_m": ("telemetry_alt_agl_m", "altitude_m", "alt_agl_m", "relative_alt_m", "rel_alt", "alt", "altitude"),
+    "Drone_Yaw_deg": ("drone_yaw_deg", "yaw_deg", "yaw", "heading_deg", "heading", "flight_yaw"),
+    "Drone_Pitch_deg": ("drone_pitch_deg", "pitch_deg", "pitch", "flight_pitch"),
+    "Drone_Roll_deg": ("drone_roll_deg", "roll_deg", "roll", "flight_roll"),
+    "Gimbal_Yaw_deg": ("gimbal_yaw_deg", "gimbal_yaw"),
+    "Gimbal_Pitch_deg": ("gimbal_pitch_deg", "gimbal_pitch"),
+    "Gimbal_Roll_deg": ("gimbal_roll_deg", "gimbal_roll"),
+    "True_Lat": ("true_lat",),
+    "True_Lon": ("true_lon",),
+    "True_Alt_AGL_m": ("true_alt_agl_m", "true_alt"),
+}
+
+
+def normalize_telemetry_rows(raw_rows: Sequence[Mapping[str, Any]]) -> List[Dict[str, float]]:
+    """Normalize telemetry rows from standard Module C CSVs or user autopilot CSV logs into the canonical
+    column schema expected by Module B and Module C. Never fabricates True_* ground truth (left as NaN if absent)."""
+    if not raw_rows:
+        raise ValueError("telemetry CSV contains no rows")
+    sample_keys = {str(k).strip().lower(): str(k) for k in raw_rows[0].keys() if k is not None}
+    col_map: Dict[str, Optional[str]] = {}
+    for canonical, aliases in _COL_ALIASES.items():
+        col_map[canonical] = next((sample_keys[a] for a in aliases if a in sample_keys), None)
+    for req in ("Telemetry_Lat", "Telemetry_Lon", "Telemetry_Alt_AGL_m"):
+        if col_map[req] is None:
+            raise ValueError(f"telemetry CSV is missing required column for {req} "
+                             f"(accepted names: {', '.join(_COL_ALIASES[req])})")
+
+    def _f(row: Mapping[str, Any], key: Optional[str], default: float) -> float:
+        if key is None:
+            return default
+        v = row.get(key)
+        if v in (None, ""):
+            return default
+        try:
+            val = float(v)
+            return val if math.isfinite(val) else default
+        except (TypeError, ValueError):
+            return default
+
+    rows: List[Dict[str, float]] = []
+    for idx, r in enumerate(raw_rows):
+        rows.append({
+            "Frame_Index": _f(r, col_map["Frame_Index"], float(idx)),
+            "Timestamp_s": _f(r, col_map["Timestamp_s"], float(idx) * 0.5),
+            "True_Lat": _f(r, col_map["True_Lat"], math.nan),
+            "True_Lon": _f(r, col_map["True_Lon"], math.nan),
+            "True_Alt_AGL_m": _f(r, col_map["True_Alt_AGL_m"], math.nan),
+            "Telemetry_Lat": _f(r, col_map["Telemetry_Lat"], math.nan),
+            "Telemetry_Lon": _f(r, col_map["Telemetry_Lon"], math.nan),
+            "Telemetry_Alt_AGL_m": _f(r, col_map["Telemetry_Alt_AGL_m"], math.nan),
+            "Drone_Yaw_deg": _f(r, col_map["Drone_Yaw_deg"], 0.0),
+            "Drone_Pitch_deg": _f(r, col_map["Drone_Pitch_deg"], 0.0),
+            "Drone_Roll_deg": _f(r, col_map["Drone_Roll_deg"], 0.0),
+            "Gimbal_Yaw_deg": _f(r, col_map["Gimbal_Yaw_deg"], 0.0),
+            "Gimbal_Pitch_deg": _f(r, col_map["Gimbal_Pitch_deg"], -90.0),
+            "Gimbal_Roll_deg": _f(r, col_map["Gimbal_Roll_deg"], 0.0),
+        })
+    rows.sort(key=lambda r: r["Frame_Index"])
+    # If timestamps were Unix epoch seconds, rebase Timestamp_s to start at 0 for Module C display while keeping deltas
+    t0 = rows[0]["Timestamp_s"]
+    if t0 > 1_000_000_000.0:
+        for r in rows:
+            r["Timestamp_s"] = round(r["Timestamp_s"] - t0, 4)
+    return rows
+
+
+def load_telemetry(source: Union[str, Path, bytes, bytearray, io.TextIOBase]) -> List[Dict[str, float]]:
+    """Load telemetry rows from a CSV path, uploaded bytes, or text stream, sorted by Frame_Index."""
+    if isinstance(source, (str, Path)):
+        text = Path(source).read_text(encoding="utf-8-sig")
+    elif isinstance(source, (bytes, bytearray)):
+        text = bytes(source).decode("utf-8-sig")
+    else:
+        text = source.read()
+    raw_rows = list(csv.DictReader(io.StringIO(text)))
+    if not raw_rows:
+        raise ValueError(f"no telemetry rows in {source!r}")
+    return normalize_telemetry_rows(raw_rows)
+
+
+def pose_from_row(row: Mapping[str, float], epoch_s: float = DEFAULT_EPOCH_S) -> Dict[str, float]:
+    """Telemetry row -> Module B ``drone_pose`` (the *reported* telemetry, never the True_* ground truth)."""
+    return {
+        "latitude": row["Telemetry_Lat"], "longitude": row["Telemetry_Lon"], "altitude_m": row["Telemetry_Alt_AGL_m"],
+        "yaw": row["Drone_Yaw_deg"], "pitch": row["Drone_Pitch_deg"], "roll": row["Drone_Roll_deg"],
+        "gimbal_yaw": row["Gimbal_Yaw_deg"], "gimbal_pitch": row["Gimbal_Pitch_deg"],
+        "gimbal_roll": row["Gimbal_Roll_deg"], "timestamp": epoch_s + row["Timestamp_s"],
+    }
+
+
+def pair_indices(n_images: int, n_telemetry: int) -> List[int]:
+    """Telemetry row for each image, spread evenly over the flight (first image at start, last at end)."""
+    if n_images <= 0:
+        return []
+    if n_images == 1:
+        return [0]
+    return [round(i * (n_telemetry - 1) / (n_images - 1)) for i in range(n_images)]
+
+
+def _natural_key(image_id: str) -> Tuple[Any, ...]:
+    return tuple(int(t) if t.isdigit() else t for t in re.split(r"(\d+)", str(image_id)))
+
+
+def results_json_to_packets(results: Sequence[Mapping[str, Any]], telemetry: Sequence[Mapping[str, float]], *,
+                            image_size: Tuple[int, int], mission_id: str = "REAL_001",
+                            epoch_s: float = DEFAULT_EPOCH_S, source: str = "module_a_all_results.json",
+                            fallback_floor: float = MODEL1_CONF) -> List[Dict[str, Any]]:
+    """Batch results adapter: stored Module A results + telemetry -> "1.0" packets. No detection is added,
+    moved or removed; images are ordered by their video-frame number (natural sort) and paired with poses."""
+    ordered = sorted(results, key=lambda r: _natural_key(r.get("image_id", "")))
+    idx = pair_indices(len(ordered), len(telemetry))
+    packets = []
+    for res, ti in zip(ordered, idx):
+        row = telemetry[ti]
+        pose = pose_from_row(row, epoch_s)
+        packets.append(build_packet(res, frame_id=int(row["Frame_Index"]), timestamp=pose["timestamp"], pose=pose,
+                                    image_size=image_size, mission_id=mission_id, source=source,
+                                    fallback_floor=fallback_floor))
+    return packets
+
+
+def write_jsonl(path: Path, rows: Iterable[Mapping[str, Any]]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        for r in rows:
+            fh.write(json.dumps(r, ensure_ascii=False, allow_nan=False) + "\n")
+    return path
+
+
+def infer_images_to_packets(images: Sequence[Path], telemetry: Sequence[Mapping[str, float]], *,
+                            mission_id: str = "REAL_001", epoch_s: float = DEFAULT_EPOCH_S,
+                            engine: Optional[ModuleAInference] = None, conf: float = MODEL1_CONF,
+                            condition_conf: float = CONDITION_CONF, model2_conf: float = MODEL2_CONF,
+                            pre_gate_fn: Optional[Callable[[Mapping[str, Any]], bool]] = None) -> List[Dict[str, Any]]:
+    """Direct inference on real image files, each paired with a telemetry pose.
+    If ``pre_gate_fn`` (e.g. ``ModuleBEdge.should_capture_or_detect``) is supplied and returns False for a pose,
+    YOLO inference is skipped for that frame and an unprocessed packet is emitted for Module B."""
+    from PIL import Image
+    engine = engine or ModuleAInference()
+    ordered = sorted(images, key=lambda p: _natural_key(p.name))
+    idx = pair_indices(len(ordered), len(telemetry))
+    packets = []
+    for path, ti in zip(ordered, idx):
+        row = telemetry[ti]
+        pose = pose_from_row(row, epoch_s)
+        fid = int(row["Frame_Index"])
+        if pre_gate_fn is not None and not pre_gate_fn(pose):
+            with Image.open(path) as im:
+                sz = (int(im.width), int(im.height))
+            packets.append(build_unprocessed_packet(frame_id=fid, timestamp=pose["timestamp"], pose=pose,
+                                                    image_size=sz, mission_id=mission_id, image_id=path.stem,
+                                                    source="pre-gated by ModuleBEdge.should_capture_or_detect"))
+            continue
+        res = engine.infer(path, image_id=path.name, conf=conf, condition_conf=condition_conf, model2_conf=model2_conf)
+        packets.append(build_packet(res, frame_id=fid, timestamp=pose["timestamp"], pose=pose,
+                                    image_size=tuple(res["image_size"]), mission_id=mission_id,
+                                    source=f"yolo26n cascade ({engine.device})", fallback_floor=conf))
+    return packets
+
+
+def stream_to_module_b(items: Sequence[Tuple[str, Any]], poses: Sequence[Mapping[str, Any]], *,
+                       engine_b: Any, engine_a: Optional[ModuleAInference] = None,
+                       frame_ids: Optional[Sequence[int]] = None, conf: float = MODEL1_CONF,
+                       condition_conf: float = CONDITION_CONF, model2_conf: float = MODEL2_CONF,
+                       pre_gate: bool = False) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Closed-loop Module A -> module_b frame stream:
+    1. Optional pre-capture gate via ``engine_b.should_capture_or_detect(pose)`` before YOLO inference.
+    2. Two-stage YOLO26n cascade (Model 1 -> panel crop -> Model 2) via ``ModuleAInference``.
+    3. Schema-"1.0" packet construction -> ``engine_b.ingest_packet(packet)``.
+    4. ``engine_b.finalize_inventory()`` after the stream completes.
+    Returns ``(packets, ingest_results)``."""
+    if len(items) != len(poses):
+        raise ValueError(f"items ({len(items)}) and poses ({len(poses)}) must have equal length")
+    engine_a = engine_a or ModuleAInference()
+    mission_id = str(engine_b.mission["mission_id"])
+    fids = list(frame_ids) if frame_ids is not None else list(range(len(items)))
+    packets: List[Dict[str, Any]] = []
+    ingest_results: List[Dict[str, Any]] = []
+    for (name, img), pose, fid in zip(items, poses, fids):
+        ts = float(pose["timestamp"])
+        if pre_gate and not engine_b.should_capture_or_detect(pose):
+            if hasattr(img, "shape"):
+                sz = (int(img.shape[1]), int(img.shape[0]))
+            else:
+                from PIL import Image
+                with Image.open(img) as im:
+                    sz = (int(im.width), int(im.height))
+            pk = build_unprocessed_packet(frame_id=int(fid), timestamp=ts, pose=pose, image_size=sz,
+                                          mission_id=mission_id, image_id=Path(str(name)).stem,
+                                          source="pre-gated by ModuleBEdge.should_capture_or_detect")
+        else:
+            res = engine_a.infer(img, image_id=name, conf=conf, condition_conf=condition_conf, model2_conf=model2_conf)
+            pk = build_packet(res, frame_id=int(fid), timestamp=ts, pose=pose,
+                              image_size=tuple(res["image_size"]), mission_id=mission_id,
+                              source=f"yolo26n cascade ({engine_a.device})", fallback_floor=conf)
+        ing = engine_b.ingest_packet(pk)
+        packets.append(pk)
+        ingest_results.append(ing)
+    engine_b.finalize_inventory()
+    return packets, ingest_results
+
+
+# --------------------------------------------------------------------------- #
+# CLI
+# --------------------------------------------------------------------------- #
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="Module A pipeline: YOLO26n cascade and module_b packet bridge")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("batch", help="convert module_a_all_results.json + telemetry CSV into packets.jsonl")
+    b.add_argument("--results", default=str(DEFAULT_RESULTS_JSON))
+    b.add_argument("--telemetry", required=True)
+    b.add_argument("--out", required=True)
+    b.add_argument("--image-size", default="640x640")
+    b.add_argument("--mission-id", default="REAL_001")
+    i = sub.add_parser("infer", help="run both .pt models on real images and write packets.jsonl")
+    i.add_argument("--images", nargs="+", required=True)
+    i.add_argument("--telemetry", required=True)
+    i.add_argument("--out", required=True)
+    i.add_argument("--conf", type=float, default=MODEL1_CONF)
+    i.add_argument("--condition-conf", type=float, default=CONDITION_CONF)
+    i.add_argument("--mission-id", default="REAL_001")
+    rb = sub.add_parser("run-b", help="stream real images directly through Module A -> module_b")
+    rb.add_argument("--images", nargs="+", required=True)
+    rb.add_argument("--telemetry", required=True)
+    rb.add_argument("--mission", required=True, help="path to mission_target.json")
+    rb.add_argument("--out", required=True, help="output directory for GeoJSON, geo_state, constraints, packets")
+    rb.add_argument("--conf", type=float, default=MODEL1_CONF)
+    rb.add_argument("--condition-conf", type=float, default=CONDITION_CONF)
+    rb.add_argument("--pre-gate", action="store_true", help="skip YOLO when ModuleBEdge.should_capture_or_detect is False")
+    args = ap.parse_args(argv)
+    tel = load_telemetry(Path(args.telemetry))
+    if args.cmd == "batch":
+        w, h = (int(v) for v in args.image_size.lower().split("x"))
+        data = json.loads(Path(args.results).read_text(encoding="utf-8"))
+        pk = results_json_to_packets(data, tel, image_size=(w, h), mission_id=args.mission_id)
+        write_jsonl(Path(args.out), pk)
+        print(f"wrote {len(pk)} packets -> {args.out}")
+        return 0
+    if args.cmd == "infer":
+        t0 = time.perf_counter()
+        pk = infer_images_to_packets([Path(p) for p in args.images], tel, mission_id=args.mission_id,
+                                     conf=args.conf, condition_conf=args.condition_conf)
+        print(f"inference: {len(pk)} image(s) in {time.perf_counter() - t0:.1f} s")
+        write_jsonl(Path(args.out), pk)
+        print(f"wrote {len(pk)} packets -> {args.out}")
+        return 0
+    # Direct Module A -> module_b stream
+    mod_b = load_mod_b_module()
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    mission = json.loads(Path(args.mission).read_text(encoding="utf-8"))
+    eng_b = mod_b.ModuleBEdge(mission, event_log_path=out_dir / "module_b_events.jsonl")
+    ordered = sorted([Path(p) for p in args.images], key=lambda p: _natural_key(p.name))
+    idx = pair_indices(len(ordered), len(tel))
+    items = [(p.name, p) for p in ordered]
+    poses = [pose_from_row(tel[ti]) for ti in idx]
+    fids = [int(tel[ti]["Frame_Index"]) for ti in idx]
+    packets, _ = stream_to_module_b(items, poses, engine_b=eng_b, frame_ids=fids, conf=args.conf,
+                                    condition_conf=args.condition_conf, pre_gate=args.pre_gate)
+    eng_b.export_mission_constraints(out_dir / "module_b_mission_constraints.json")
+    eng_b.export_geojson(out_dir / "module_b_inventory.geojson")
+    eng_b.export_geo_state(out_dir / "module_b_geo_state.json")
+    eng_b._close_event_log()
+    write_jsonl(out_dir / "packets.jsonl", packets)
+    print(f"streamed {len(packets)} packets -> {out_dir} (features={len(eng_b.geojson()['features'])})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

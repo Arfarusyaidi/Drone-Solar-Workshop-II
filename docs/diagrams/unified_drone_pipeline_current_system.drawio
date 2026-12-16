@@ -1,0 +1,63 @@
+<mxfile host="Electron" version="25.0.2">
+  <diagram id="current-system" name="Current Integrated System">
+    <mxGraphModel dx="1235" dy="787" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1920" pageHeight="1200" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" value="UNIFIED SOLAR-FARM INSPECTION PIPELINE - CURRENT INTEGRATED SYSTEM" style="text;html=1;align=center;verticalAlign=middle;fontSize=23;fontStyle=1;fontColor=#0f172a;" parent="1" vertex="1">
+          <mxGeometry x="100" y="20" width="1500" height="45" as="geometry" />
+        </mxCell>
+        <mxCell id="subtitle" value="Reflects what is implemented in the repository today: recorded telemetry replaces the (pending) Module C flight controller; no separate scene classifier exists" style="text;html=1;align=center;verticalAlign=middle;fontSize=12;fontColor=#475569;" parent="1" vertex="1">
+          <mxGeometry x="100" y="65" width="1500" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="imgs" value="&lt;b&gt;REAL AERIAL IMAGES&lt;/b&gt;&lt;br&gt;uploaded in the dashboard or passed with --images&lt;br&gt;OR stored Module A results&lt;br&gt;module_a/module_a_all_results.json" style="shape=parallelogram;perimeter=parallelogramPerimeter;whiteSpace=wrap;html=1;fillColor=#f1f5f9;strokeColor=#64748b;fontSize=12;fontColor=#0f172a;" parent="1" vertex="1">
+          <mxGeometry x="40" y="140" width="300" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="a" value="&lt;b&gt;MODULE A — TWO-STAGE YOLO26n CASCADE&lt;/b&gt;&lt;br&gt;module_a/module_a_pipeline.py&lt;br&gt;&lt;br&gt;&lt;b&gt;Model 1&lt;/b&gt; solar_panel_model_best.pt (class solar-panels, conf 0.25)&lt;br&gt;&amp;nbsp;&amp;nbsp;&amp;rarr; panel boxes, cropped&lt;br&gt;&lt;b&gt;Model 2&lt;/b&gt; solar_defect_model_best.pt (7 classes) on each crop&lt;br&gt;&amp;nbsp;&amp;nbsp;&amp;rarr; Normal / Dirty or soiled / Damaged (Snow excluded)&lt;br&gt;&amp;nbsp;&amp;nbsp;&amp;rarr; below 0.50 = Uncertain (box kept)&lt;br&gt;&lt;br&gt;Auto CUDA / CPU. No scene pre-classifier exists:&lt;br&gt;scene_class is derived from Model 1 (solar_grid / non_solar)." style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dcfce7;strokeColor=#16a34a;strokeWidth=2;fontColor=#14532d;fontSize=12;align=left;verticalAlign=middle;spacing=10;" parent="1" vertex="1">
+          <mxGeometry x="400" y="100" width="430" height="210" as="geometry" />
+        </mxCell>
+        <mxCell id="tele" value="&lt;b&gt;TELEMETRY SOURCE&lt;/b&gt;&lt;br&gt;2_drone_telemetry_per_frame.csv (recorded pose stream)&lt;br&gt;or operator-entered DronePose in the dashboard&lt;br&gt;&lt;i&gt;Module C flight controller: PENDING&lt;/i&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fef3c7;strokeColor=#d97706;strokeWidth=2;fontColor=#78350f;fontSize=12;align=left;verticalAlign=middle;spacing=10;" parent="1" vertex="1">
+          <mxGeometry x="400" y="380" width="430" height="110" as="geometry" />
+        </mxCell>
+        <mxCell id="adapter" value="&lt;b&gt;PACKET ADAPTER&lt;/b&gt;&lt;br&gt;schema_version &quot;1.0&quot; packets (packets.jsonl)&lt;br&gt;drone_pose + image size + detections&lt;br&gt;Uncertain boxes keep Model 1 confidence (not dropped at 0.25)" style="shape=parallelogram;perimeter=parallelogramPerimeter;whiteSpace=wrap;html=1;fillColor=#f1f5f9;strokeColor=#64748b;fontSize=12;fontColor=#0f172a;" parent="1" vertex="1">
+          <mxGeometry x="930" y="230" width="360" height="110" as="geometry" />
+        </mxCell>
+        <mxCell id="runner" value="&lt;b&gt;run_current_pipeline.py&lt;/b&gt;&lt;br&gt;• camera image_w/h and sensor aspect from the real images&lt;br&gt;• AOI from the paired poses&lt;br&gt;• TrackerConfig: min_hits=1 for small batches of stills,&lt;br&gt;&amp;nbsp;&amp;nbsp;Module B defaults for an overlapping flight" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e2e8f0;strokeColor=#475569;strokeWidth=2;fontColor=#0f172a;fontSize=12;align=left;verticalAlign=middle;spacing=10;" parent="1" vertex="1">
+          <mxGeometry x="930" y="400" width="360" height="130" as="geometry" />
+        </mxCell>
+        <mxCell id="b" value="&lt;b&gt;MODULE B — EDGE GEOSPATIAL ENGINE&lt;/b&gt;&lt;br&gt;mod_b_edge_V2/module_b_edge.py (standard library only)&lt;br&gt;&lt;br&gt;1. packet validation and gates&lt;br&gt;2. direct georeferencing (pixel &amp;rarr; WGS84)&lt;br&gt;3. tracking (Hungarian, ego-motion IoU) + Kalman smoothing&lt;br&gt;4. temporal verification (tentative / provisional / verified)&lt;br&gt;5. RANSAC / DBSCAN solar-grid + missing-panel candidates&lt;br&gt;6. cross-pass de-duplication, GeoJSON export" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dbeafe;strokeColor=#2563eb;strokeWidth=2;fontColor=#1e3a8a;fontSize=12;align=left;verticalAlign=middle;spacing=10;" parent="1" vertex="1">
+          <mxGeometry x="930" y="610" width="420" height="220" as="geometry" />
+        </mxCell>
+        <mxCell id="out" value="&lt;b&gt;real_pipeline_output/&lt;/b&gt;&lt;br&gt;module_b_inventory.geojson&lt;br&gt;module_b_geo_state.json&lt;br&gt;module_b_mission_constraints.json&lt;br&gt;module_b_events.jsonl&lt;br&gt;packets.jsonl • pipeline_summary.json • telemetry_used.csv" style="shape=parallelogram;perimeter=parallelogramPerimeter;whiteSpace=wrap;html=1;fillColor=#f1f5f9;strokeColor=#64748b;fontSize=12;fontColor=#0f172a;" parent="1" vertex="1">
+          <mxGeometry x="500" y="640" width="360" height="130" as="geometry" />
+        </mxCell>
+        <mxCell id="adapterd" value="&lt;b&gt;MissionMonitor/pipeline_adapter.py&lt;/b&gt;&lt;br&gt;reshapes output into view tables&lt;br&gt;(no geospatial maths in Module D)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ede9fe;strokeColor=#7c3aed;fontColor=#4c1d95;fontSize=12;align=left;verticalAlign=middle;spacing=10;" parent="1" vertex="1">
+          <mxGeometry x="500" y="850" width="360" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="d" value="&lt;b&gt;MODULE D — MISSION MONITOR DASHBOARD&lt;/b&gt;&lt;br&gt;MissionMonitor/dashboard.py&lt;br&gt;&lt;br&gt;Modes: &lt;b&gt;Real pipeline output&lt;/b&gt; (default) • Live image inference (.pt → Module B) • Legacy CSV replay (fallback)&lt;br&gt;&lt;br&gt;Tabs: Overview map • Module A detections • Module B geolocation / grid / events • Module C telemetry (module_c_view.py, unchanged) • Backup &amp;amp; analytics (module_d_backup.py, unchanged)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f3e8ff;strokeColor=#9333ea;strokeWidth=2;fontColor=#581c87;fontSize=12;align=left;verticalAlign=middle;spacing=10;" parent="1" vertex="1">
+          <mxGeometry x="60" y="780" width="400" height="230" as="geometry" />
+        </mxCell>
+        <mxCell id="energy" value="&lt;b&gt;REAL INVERTER / ENERGY ANALYTICS&lt;/b&gt;&lt;br&gt;clustered_energy_daily_final.xlsx, daily_cluster_input.csv,&lt;br&gt;inverter_health_summary.csv, underperf_days.csv, overall_summary.json,&lt;br&gt;test_predictions_all.csv, model_comparison.csv, benchmark_summary.csv" style="shape=parallelogram;perimeter=parallelogramPerimeter;whiteSpace=wrap;html=1;fillColor=#f1f5f9;strokeColor=#64748b;fontSize=11;fontColor=#0f172a;" parent="1" vertex="1">
+          <mxGeometry x="40" y="570" width="400" height="110" as="geometry" />
+        </mxCell>
+        <mxCell id="mission" value="&lt;b&gt;MISSION CONSTRAINTS&lt;/b&gt;&lt;br&gt;module_b_mission_constraints.json&lt;br&gt;(GSD, footprint, spacing) for a future Module C" style="shape=parallelogram;perimeter=parallelogramPerimeter;whiteSpace=wrap;html=1;fillColor=#f1f5f9;strokeColor=#64748b;fontSize=11;fontColor=#0f172a;" parent="1" vertex="1">
+          <mxGeometry x="1400" y="620" width="300" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="note" value="&lt;b&gt;LIMITS OF THE CURRENT SYSTEM&lt;/b&gt;&lt;br&gt;• Stored results have no capture timestamps: images are paired with recorded poses by order.&lt;br&gt;• Camera focal length / sensor width are Module B defaults, not a calibration.&lt;br&gt;• Position sigma is an a-priori estimate, not a measured accuracy.&lt;br&gt;• Not tested on drone hardware." style="shape=note;whiteSpace=wrap;html=1;fillColor=#fff7ed;strokeColor=#ea580c;fontSize=11;fontColor=#7c2d12;align=left;verticalAlign=middle;spacing=8;" parent="1" vertex="1">
+          <mxGeometry x="1400" y="100" width="380" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="e1" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;endFill=1;strokeColor=#16a34a;strokeWidth=2;" parent="1" source="imgs" target="a" edge="1"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e2" value="detections + conditions" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;endFill=1;strokeColor=#16a34a;strokeWidth=2;" parent="1" source="a" target="adapter" edge="1"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e3" value="poses" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;endFill=1;strokeColor=#d97706;strokeWidth=2;" parent="1" source="tele" target="adapter" edge="1"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e4" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;endFill=1;strokeColor=#64748b;strokeWidth=2;" parent="1" source="adapter" target="runner" edge="1"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e5" value="ingest_packet()" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;endFill=1;strokeColor=#2563eb;strokeWidth=2;" parent="1" source="runner" target="b" edge="1"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e6" value="GeoJSON + state" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;endFill=1;strokeColor=#2563eb;strokeWidth=2;" parent="1" source="b" target="out" edge="1"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e7" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;endFill=1;strokeColor=#64748b;strokeWidth=2;" parent="1" source="out" target="adapterd" edge="1"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e8" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;endFill=1;strokeColor=#7c3aed;strokeWidth=2;" parent="1" source="adapterd" target="d" edge="1"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e9" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;endFill=1;strokeColor=#64748b;strokeWidth=2;" parent="1" source="energy" target="d" edge="1"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e10" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;endFill=1;strokeColor=#64748b;strokeWidth=2;" parent="1" source="b" target="mission" edge="1"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="e11" value="live mode: uploads + pose table" style="edgeStyle=orthogonalEdgeStyle;html=1;dashed=1;endArrow=block;endFill=1;strokeColor=#7c3aed;strokeWidth=2;" parent="1" source="d" target="imgs" edge="1"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="20" y="895" /><mxPoint x="20" y="190" /></Array></mxGeometry></mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

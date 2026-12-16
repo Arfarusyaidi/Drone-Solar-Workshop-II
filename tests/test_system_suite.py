@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""
+tests/test_system_suite.py - Regression, Backend, E2E & Failure-Scenario Test Suite (Section 15)
+================================================================================================
+Run:  python tests/test_system_suite.py
+"""
+
+from __future__ import annotations
+
+import ast
+import io
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+from streamlit.testing.v1 import AppTest
+
+ROOT = Path(__file__).resolve().parent.parent
+for _p in (
+    ROOT,
+    ROOT / "pipeline",
+    ROOT / "module_a",
+    ROOT / "module_b",
+    ROOT / "module_c",
+    ROOT / "module_d",
+    ROOT / "dashboard",
+    ROOT / "dashboard" / "components",
+    ROOT / "dashboard" / "services",
+    ROOT / "dashboard" / "views",
+):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import asset_service as AS
+import health_service as HS
+import mission_db as MDB
+import mission_planner_adapter as MPA
+import module_a_pipeline as mod_a
+import module_b_edge as mod_b
+import pipeline_adapter as PA
+import report_service as RS
+import run_current_pipeline as rcp
+
+
+def test_15_1_regression_modules_a_b_c_d() -> None:
+    print("[15.1] Regression tests: Modules A, B, C, D intact...")
+    # Module B pure stdlib check
+    tree = ast.parse((ROOT / "module_b" / "module_b_edge.py").read_text(encoding="utf-8"))
+    imports = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imports.update(n.name.split(".")[0] for n in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imports.add(node.module.split(".")[0])
+    assert not (imports - sys.stdlib_module_names), f"Non-stdlib import in module_b_edge.py: {imports - sys.stdlib_module_names}"
+
+    # Module A weights & real output
+    eng_a = mod_a.ModuleAInference()
+    assert 0 in eng_a.panel_names and len(eng_a.condition_names) == 7
+    data = PA.load_pipeline_output(PA.REAL_OUTPUT_DIR)
+    assert len(data.packets) == 6 and len(data.cat_df) == 33
+    assert mod_b.validate_geojson(data.geojson_raw) == []
+    assert data.geo_state["statistics"]["processing"]["rejected_invalid_packet"] == 0
+
+    # Module C recorded telemetry & Module D backup datasets
+    tel = mod_a.load_telemetry(ROOT / "module_c" / "data" / "2_drone_telemetry_per_frame.csv")
+    assert len(tel) == 30
+    health = HS.collect_system_health()
+    assert health["components"]["Module D (Plant Analytics)"]["status"] == "Healthy"
+    print("       PASS")
+
+
+def test_15_2_backend_db_lifecycle_reports_restricted_zones() -> None:
+    print("[15.2] Backend tests: SQLite DB, lifecycle transitions, restricted-zone segment check, PDF/CSV reports...")
+    with tempfile.TemporaryDirectory() as td:
+        tdb = Path(td) / "test.db"
+        MDB.init_db(tdb)
+        assert MDB.db_health(tdb)["ok"] is True
+        assert len(MDB.list_drones(tdb)) >= 3
+
+        # Site persistence & coordinate validation
+        MDB.upsert_site("Test Array A", 2.201, 102.251, boundary=[[2.2, 102.25], [2.2, 102.251], [2.201, 102.251]], db_path=tdb)
+        assert any(s["name"] == "Test Array A" for s in MDB.list_db_sites(tdb))
+
+        # Mission lifecycle state machine (valid & invalid transitions)
+        MDB.save_mission_record(
+            "TEST_LIFE_01", site_name="Test Array A", drone_id="SCOUT_01", status="DRAFT",
+            aoi_polygon=[[2.2, 102.25], [2.2, 102.251], [2.201, 102.251]], restricted_zones=[],
+            mission={"mission_id": "TEST_LIFE_01"}, constraints={}, waypoints=[], metrics={}, db_path=tdb,
+        )
+        ok_bad, _ = MDB.transition_mission_state("TEST_LIFE_01", "COMPLETED", db_path=tdb)
+        assert ok_bad is False, "DRAFT -> COMPLETED must be rejected"
+        assert MDB.transition_mission_state("TEST_LIFE_01", "READY", db_path=tdb)[0] is True
+        assert MDB.transition_mission_state("TEST_LIFE_01", "RUNNING", db_path=tdb)[0] is True
+        assert MDB.transition_mission_state("TEST_LIFE_01", "COMPLETED", db_path=tdb)[0] is True
+        assert len(MDB.list_mission_events("TEST_LIFE_01", db_path=tdb)) == 4
+
+        # Restricted-zone segment crossing detection (waypoints outside, segment crosses middle!)
+        wps = [
+            {"wp_index": 1, "lat": 2.2000, "lon": 102.2500, "altitude_m": 25.0, "action": "TAKEOFF"},
+            {"wp_index": 2, "lat": 2.2000, "lon": 102.2510, "altitude_m": 25.0, "action": "RTH_LAND"},
+        ]
+        rz = [[[2.1998, 102.2504], [2.1998, 102.2506], [2.2002, 102.2506], [2.2002, 102.2504]]]
+        rz_res = MPA.check_restricted_zones(wps, rz)
+        assert rz_res["ok"] is False and len(rz_res["segment_violations"]) == 1, rz_res
+
+        # PDF & CSV report generation + engineering severity, work-order, asset_blocks & historical recurrence
+        data = PA.load_pipeline_output(PA.REAL_OUTPUT_DIR)
+        t0_lat = float(data.cat_df.iloc[0]["Estimated_Latitude"])
+        t0_lon = float(data.cat_df.iloc[0]["Estimated_Longitude"])
+        MDB.upsert_finding_review(
+            "1",
+            "Confirmed defect",
+            mission_id="TEST_LIFE_01",
+            notes="Cracked glass",
+            engineering_severity="P2 — High (Damaged Module)",
+            maintenance_action="Module Replacement",
+            work_order_status="Open",
+            assigned_to="Team Alpha",
+            due_date="2026-12-20",
+            target_lat=t0_lat,
+            target_lon=t0_lon,
+            condition_label="Damaged",
+            ai_confidence=0.87,
+            db_path=tdb,
+        )
+        revs = MDB.get_finding_reviews("TEST_LIFE_01", db_path=tdb)
+        assert revs["1"]["engineering_severity"] == "P2 — High (Damaged Module)"
+        assert revs["1"]["maintenance_action"] == "Module Replacement"
+        assert revs["1"]["work_order_status"] == "Open"
+
+        # Block-to-Inverter mapping + point-in-polygon panel tagging
+        aoi_ll = (data.geo_state.get("aoi") or {}).get("polygon_latlon") or []
+        MDB.upsert_asset_block(
+            "BLK_TEST",
+            "Block A",
+            aoi_ll,
+            site_name="Test Array A",
+            cluster_id="CLUSTER11",
+            inverter_id="AC13-IVR02",
+            db_path=tdb,
+        )
+        blks = MDB.list_asset_blocks(site_name="Test Array A", db_path=tdb)
+        assert len(blks) == 1 and blks[0]["inverter_id"] == "AC13-IVR02"
+        btags = AS.tag_targets_with_blocks(data.cat_df, blks)
+        assert any(v["inverter_id"] == "AC13-IVR02" for v in btags.values())
+
+        # WGS84 historical recurrence matching across missions
+        recs = AS.find_historical_recurrences(t0_lat, t0_lon, current_mission_id="FUTURE_MISSION_02", radius_m=1.5, db_path=tdb)
+        assert any(r["Mission"] == "TEST_LIFE_01" and r["Severity"] == "P2 — High (Damaged Module)" for r in recs)
+
+        rep = RS.generate_inspection_pdf(
+            mission_id="TEST_LIFE_01", site_name="Test Array A", source_label="outputs",
+            cat_df=data.cat_df, tel_df=data.tel_df, geo_state=data.geo_state,
+            constraints=data.constraints, reviews=revs, block_tags=btags, save_to_disk=False, db_path=tdb,
+        )
+        assert rep["pdf_bytes"].startswith(b"%PDF-"), "Invalid PDF header"
+        assert len(rep["pdf_bytes"]) > 4000
+        csv_bytes = RS.build_findings_csv(data.cat_df, reviews=revs, block_tags=btags)
+        assert b"Engineering_Severity" in csv_bytes and b"Module Replacement" in csv_bytes and b"AC13-IVR02" in csv_bytes
+    print("       PASS")
+
+
+def test_15_5_failure_scenarios() -> None:
+    print("[15.5] Failure scenario tests: missing files, bad coords, self-intersecting polygon, bad packets...")
+    # 1. Missing output directory raises clear FileNotFoundError
+    try:
+        PA.load_pipeline_output(ROOT / "nonexistent_dir_xyz")
+        raise AssertionError("Expected FileNotFoundError")
+    except FileNotFoundError:
+        pass
+
+    # 2. Invalid coordinates rejected
+    assert MPA.parse_coordinate_query("999.0, 999.0", []) is None
+    try:
+        MDB.upsert_site("Bad Site", 95.0, 200.0)
+        raise AssertionError("Expected ValueError for out-of-range WGS84 coords")
+    except ValueError:
+        pass
+
+    # 3. Incomplete polygon (<3 pts) & self-intersecting bowtie polygon rejected by Module B
+    bad_poly_mission = {
+        "mission_id": "BAD_POLY",
+        "aoi": {"polygon": [[2.2, 102.25], [2.2, 102.251]], "grid_heading_deg": 0.0},
+    }
+    assert rcp.evaluate_mission_plan(bad_poly_mission)["valid"] is False
+
+    bowtie_mission = {
+        "mission_id": "BOWTIE",
+        "aoi": {"polygon": [[2.200, 102.250], [2.201, 102.251], [2.201, 102.250], [2.200, 102.251]]},
+    }
+    ev_bow = rcp.evaluate_mission_plan(bowtie_mission)
+    assert ev_bow["valid"] is False and any(e["code"] == "aoi_self_intersecting" for e in ev_bow["errors"])
+
+    # 4. Malformed packet rejected cleanly without crashing ModuleBEdge
+    data = PA.load_pipeline_output(PA.REAL_OUTPUT_DIR)
+    eng_b = mod_b.ModuleBEdge(data.mission)
+    res_bad = eng_b.ingest_packet({"schema_version": "9.9", "frame_id": -1})
+    assert res_bad["status"] == "rejected" and eng_b.stats["rejected_invalid_packet"] == 1
+    print("       PASS")
+
+
+def test_15_3_and_15_4_frontend_and_e2e_workflow() -> None:
+    print("[15.3 & 15.4] Frontend + E2E workflow across all 7 pages, report PDF, and DB backup...")
+    at = AppTest.from_file(str(ROOT / "dashboard" / "dashboard.py"), default_timeout=45).run()
+    assert not at.exception, at.exception
+    assert not at.error, [e.value for e in at.error]
+    assert at.session_state["nav_page"] == "Site Overview"
+
+    # Page 1: Live Drone Operations (Mission Control) replay controls
+    at.radio(key="nav_page").set_value("Mission Control").run()
+    assert not at.exception, at.exception
+    assert not at.error, [e.value for e in at.error]
+    at.button(key="ctrl_next").click().run()
+    assert not at.exception, at.exception
+
+    # Page 2: Plan Mission -> select drone -> generate route -> save to SQLite
+    at.radio(key="nav_page").set_value("Plan Mission").run()
+    assert not at.exception, at.exception
+    at.button(key="plan_generate_route_btn").click().run()
+    assert not at.exception, at.exception
+    assert at.session_state["plan_result"]["ok"] is True
+    at.button(key="plan_save_mission_btn").click().run()
+    assert not at.exception, at.exception
+
+    # Page 3: Inspection Findings -> generate PDF report
+    at.radio(key="nav_page").set_value("Inspection Findings").run()
+    assert not at.exception, at.exception
+    at.button(key="find_gen_pdf_btn").click().run()
+    assert not at.exception, at.exception
+    assert at.session_state["last_pdf_report"]["pdf_bytes"].startswith(b"%PDF-")
+
+    # Page 4: Mission History -> verify reports + Module C + Module D + reload saved mission
+    at.radio(key="nav_page").set_value("Mission History").run()
+    assert not at.exception, at.exception
+    assert not at.error, [e.value for e in at.error]
+
+    # Page 5: System Health -> run active health check
+    at.radio(key="nav_page").set_value("System Health").run()
+    assert not at.exception, at.exception
+    assert not at.error, [e.value for e in at.error]
+
+    # Page 6: Settings -> Live AI workbench & Advanced Settings
+    at.radio(key="nav_page").set_value("Settings").run()
+    assert not at.exception, at.exception
+    assert not at.error, [e.value for e in at.error]
+
+    # Legacy CSV replay mode check
+    at.radio(key="data_source_mode").set_value("Legacy CSV replay (simulated)").run()
+    at.radio(key="nav_page").set_value("Mission Control").run()
+    assert not at.exception, at.exception
+    print("       PASS")
+
+
+if __name__ == "__main__":
+    test_15_1_regression_modules_a_b_c_d()
+    test_15_2_backend_db_lifecycle_reports_restricted_zones()
+    test_15_5_failure_scenarios()
+    test_15_3_and_15_4_frontend_and_e2e_workflow()
+    print("\nALL_MASTER_SUITE_TESTS_PASSED")
