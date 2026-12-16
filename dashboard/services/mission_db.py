@@ -203,13 +203,43 @@ _FINDING_REVIEW_MIGRATIONS: Tuple[Tuple[str, str], ...] = (
     ("ai_confidence", "REAL"),
 )
 
+_DRONE_MIGRATIONS: Tuple[Tuple[str, str], ...] = (
+    ("manufacturer", "TEXT NOT NULL DEFAULT ''"),
+    ("protocol", "TEXT NOT NULL DEFAULT 'mavlink_v2'"),
+    ("export_format", "TEXT NOT NULL DEFAULT 'qgc_plan'"),
+    ("video_source", "TEXT NOT NULL DEFAULT 'csi_gstreamer'"),
+    ("image_w", "INTEGER NOT NULL DEFAULT 4000"),
+    ("image_h", "INTEGER NOT NULL DEFAULT 3000"),
+    ("max_speed_mps", "REAL NOT NULL DEFAULT 12.0"),
+    ("max_alt_m", "REAL NOT NULL DEFAULT 120.0"),
+    ("max_flight_time_min", "INTEGER NOT NULL DEFAULT 30"),
+    ("has_rtk", "INTEGER NOT NULL DEFAULT 0"),
+    ("has_thermal", "INTEGER NOT NULL DEFAULT 0"),
+    ("default_endpoint", "TEXT NOT NULL DEFAULT ''"),
+)
+
+
+def _load_default_drone_profiles() -> List[Dict[str, Any]]:
+    import sys
+
+    mod_c_dir = ROOT / "module_c"
+    if mod_c_dir.is_dir() and str(mod_c_dir) not in sys.path:
+        sys.path.insert(0, str(mod_c_dir))
+    import drone_hal as DH
+
+    return DH.list_default_profiles()
+
 
 def _apply_schema_migrations(conn: sqlite3.Connection) -> None:
-    """Idempotently add new engineering triage columns to existing finding_reviews tables."""
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(finding_reviews)").fetchall()}
+    """Idempotently add new columns to existing finding_reviews and drones tables."""
+    fr_cols = {r[1] for r in conn.execute("PRAGMA table_info(finding_reviews)").fetchall()}
     for col_name, col_def in _FINDING_REVIEW_MIGRATIONS:
-        if col_name not in cols:
+        if col_name not in fr_cols:
             conn.execute(f"ALTER TABLE finding_reviews ADD COLUMN {col_name} {col_def}")
+    dr_cols = {r[1] for r in conn.execute("PRAGMA table_info(drones)").fetchall()}
+    for col_name, col_def in _DRONE_MIGRATIONS:
+        if col_name not in dr_cols:
+            conn.execute(f"ALTER TABLE drones ADD COLUMN {col_name} {col_def}")
 
 
 def init_db(db_path: Path = DB_PATH) -> Path:
@@ -217,20 +247,36 @@ def init_db(db_path: Path = DB_PATH) -> Path:
     with _connect(db_path) as conn:
         conn.executescript(_SCHEMA_SQL)
         _apply_schema_migrations(conn)
-        # Seed default drone hardware profiles if table is empty
-        cnt = conn.execute("SELECT COUNT(*) FROM drones").fetchone()[0]
-        if cnt == 0:
-            conn.executemany(
-                "INSERT INTO drones (drone_id, name, model, focal_length_mm, sensor_width_mm, sensor_height_mm, "
-                "gimbal_yaw_is_absolute, connection_status, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                [
-                    ("SCOUT_01", "Scout-01 (Default)", "Custom Quad + Jetson Companion", 10.0, 13.2, 8.8, 0,
-                     "Offline (Replay Mode)", "Default Module B camera intrinsics profile"),
-                    ("DJI_M3E", "DJI Mavic 3 Enterprise", "Mavic 3E (4/3 CMOS 20MP)", 12.29, 17.3, 13.0, 1,
-                     "Offline (No Live SDK)", "World-frame gimbal yaw; 4:3 sensor"),
-                    ("DJI_AIR2S", "DJI Air 2S", "Air 2S (1-inch CMOS 20MP)", 8.38, 13.2, 8.8, 1,
-                     "Offline (No Live SDK)", "World-frame gimbal yaw; 3:2 sensor"),
-                ],
+        # Seed / backfill all verified multi-vendor drone profiles idempotently
+        for p in _load_default_drone_profiles():
+            conn.execute(
+                "INSERT OR IGNORE INTO drones ("
+                "drone_id, name, model, manufacturer, protocol, export_format, video_source, "
+                "focal_length_mm, sensor_width_mm, sensor_height_mm, image_w, image_h, "
+                "gimbal_yaw_is_absolute, max_speed_mps, max_alt_m, max_flight_time_min, "
+                "has_rtk, has_thermal, default_endpoint, connection_status, notes"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    p["drone_id"], p["name"], p["model"], p["manufacturer"], p["protocol"],
+                    p["export_format"], p["video_source"], float(p["focal_length_mm"]),
+                    float(p["sensor_width_mm"]), float(p["sensor_height_mm"]), int(p["image_w"]),
+                    int(p["image_h"]), int(p["gimbal_yaw_is_absolute"]), float(p["max_speed_mps"]),
+                    float(p["max_alt_m"]), int(p["max_flight_time_min"]), int(p["has_rtk"]),
+                    int(p["has_thermal"]), p["default_endpoint"], p["connection_status"], p["notes"],
+                ),
+            )
+            # Backfill newly migrated empty manufacturer field on legacy seeded rows
+            conn.execute(
+                "UPDATE drones SET manufacturer=?, protocol=?, export_format=?, video_source=?, "
+                "image_w=?, image_h=?, max_speed_mps=?, max_alt_m=?, max_flight_time_min=?, "
+                "has_rtk=?, has_thermal=?, default_endpoint=? "
+                "WHERE drone_id=? AND manufacturer=''",
+                (
+                    p["manufacturer"], p["protocol"], p["export_format"], p["video_source"],
+                    int(p["image_w"]), int(p["image_h"]), float(p["max_speed_mps"]),
+                    float(p["max_alt_m"]), int(p["max_flight_time_min"]), int(p["has_rtk"]),
+                    int(p["has_thermal"]), p["default_endpoint"], p["drone_id"],
+                ),
             )
         conn.commit()
     _migrate_legacy_json(db_path)
@@ -300,6 +346,85 @@ def list_drones(db_path: Path = DB_PATH) -> List[Dict[str, Any]]:
     with _connect(db_path) as conn:
         rows = conn.execute("SELECT * FROM drones ORDER BY drone_id").fetchall()
     return [dict(r) for r in rows]
+
+
+def upsert_drone_profile(
+    drone_id: str,
+    *,
+    name: str,
+    model: str,
+    manufacturer: str = "Custom",
+    protocol: str = "mavlink_v2",
+    export_format: str = "qgc_plan",
+    video_source: str = "csi_gstreamer",
+    focal_length_mm: float = 10.0,
+    sensor_width_mm: float = 13.2,
+    sensor_height_mm: float = 8.8,
+    image_w: int = 4000,
+    image_h: int = 3000,
+    gimbal_yaw_is_absolute: bool = False,
+    max_speed_mps: float = 12.0,
+    max_alt_m: float = 120.0,
+    max_flight_time_min: int = 30,
+    has_rtk: bool = False,
+    has_thermal: bool = False,
+    default_endpoint: str = "",
+    connection_status: str = "Offline (Configured)",
+    notes: str = "",
+    db_path: Path = DB_PATH,
+) -> Dict[str, Any]:
+    """Create or update a custom or vendor drone hardware profile in SQLite."""
+    clean_id = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in str(drone_id).strip().upper()).strip("_")
+    if not clean_id:
+        raise ValueError("Drone ID cannot be empty.")
+    if float(focal_length_mm) <= 0 or float(sensor_width_mm) <= 0 or float(sensor_height_mm) <= 0:
+        raise ValueError("Camera focal length and sensor dimensions must be positive.")
+    if int(image_w) < 64 or int(image_h) < 64:
+        raise ValueError("Image resolution must be at least 64x64.")
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO drones ("
+            "drone_id, name, model, manufacturer, protocol, export_format, video_source, "
+            "focal_length_mm, sensor_width_mm, sensor_height_mm, image_w, image_h, "
+            "gimbal_yaw_is_absolute, max_speed_mps, max_alt_m, max_flight_time_min, "
+            "has_rtk, has_thermal, default_endpoint, connection_status, notes"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(drone_id) DO UPDATE SET "
+            "name=excluded.name, model=excluded.model, manufacturer=excluded.manufacturer, "
+            "protocol=excluded.protocol, export_format=excluded.export_format, video_source=excluded.video_source, "
+            "focal_length_mm=excluded.focal_length_mm, sensor_width_mm=excluded.sensor_width_mm, "
+            "sensor_height_mm=excluded.sensor_height_mm, image_w=excluded.image_w, image_h=excluded.image_h, "
+            "gimbal_yaw_is_absolute=excluded.gimbal_yaw_is_absolute, max_speed_mps=excluded.max_speed_mps, "
+            "max_alt_m=excluded.max_alt_m, max_flight_time_min=excluded.max_flight_time_min, "
+            "has_rtk=excluded.has_rtk, has_thermal=excluded.has_thermal, default_endpoint=excluded.default_endpoint, "
+            "connection_status=excluded.connection_status, notes=excluded.notes",
+            (
+                clean_id, name.strip() or clean_id, model.strip() or name.strip() or clean_id,
+                manufacturer.strip(), protocol.strip(), export_format.strip(), video_source.strip(),
+                float(focal_length_mm), float(sensor_width_mm), float(sensor_height_mm),
+                int(image_w), int(image_h), int(bool(gimbal_yaw_is_absolute)),
+                float(max_speed_mps), float(max_alt_m), int(max_flight_time_min),
+                int(bool(has_rtk)), int(bool(has_thermal)), default_endpoint.strip(),
+                connection_status.strip(), notes.strip(),
+            ),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM drones WHERE drone_id=?", (clean_id,)).fetchone()
+    get_logger().info("Saved drone profile '%s' (%s, %s).", clean_id, manufacturer, protocol)
+    return dict(row)
+
+
+def delete_drone_profile(drone_id: str, db_path: Path = DB_PATH) -> bool:
+    """Delete a user-registered drone profile (default SCOUT_01 is protected)."""
+    clean_id = str(drone_id).strip().upper()
+    if clean_id == "SCOUT_01":
+        raise ValueError("Default SCOUT_01 profile cannot be deleted.")
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        cur = conn.execute("DELETE FROM drones WHERE drone_id=?", (clean_id,))
+        conn.commit()
+    return cur.rowcount > 0
 
 
 def list_db_sites(db_path: Path = DB_PATH) -> List[Dict[str, Any]]:

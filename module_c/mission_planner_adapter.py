@@ -13,13 +13,17 @@ georeferencing, tracking, or AI inference:
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import math
 import re
 import sys
 import time
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from xml.sax.saxutils import escape as _xml_escape
 
 import mission_db as MDB
 import module_a_pipeline as mod_a
@@ -182,11 +186,18 @@ def _clip_line_to_polygon_ne(
     return segments
 
 
-def _run_module_c_sim_if_available(
-    norm_mission: Mapping[str, Any],
+def run_avoidance_preview(
+    mission: Mapping[str, Any],
     waypoints: Sequence[Mapping[str, Any]],
+    *,
+    restricted_zones: Optional[Sequence[Sequence[Sequence[float]]]] = None,
+    include_inventory_demo: bool = False,
+    export_outputs: bool = True,
+    max_steps: int = 1200,
 ) -> Dict[str, Any]:
-    """Optional thin call into module_c/sim_test.py so outputs/ gets updated."""
+    """Run Module C reactive 3D obstacle avoidance simulation on a planned route.
+    Avoids drawn restricted no-fly zones by default; set `include_inventory_demo=True`
+    to run a synthetic demo treating inventory polygons as obstacles."""
     mod_c_dir = ROOT / "module_c"
     if mod_c_dir.is_dir() and str(mod_c_dir) not in sys.path:
         sys.path.insert(0, str(mod_c_dir))
@@ -195,9 +206,12 @@ def _run_module_c_sim_if_available(
 
         if hasattr(st_sim, "run_module_c_simulation"):
             return st_sim.run_module_c_simulation(
-                mission=norm_mission,
+                mission=mission,
                 waypoints=waypoints,
-                export_outputs=True,
+                restricted_zones=restricted_zones,
+                include_inventory_as_obstacles=bool(include_inventory_demo),
+                max_steps=int(max_steps),
+                export_outputs=bool(export_outputs),
             )
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
@@ -207,6 +221,9 @@ def _run_module_c_sim_if_available(
 def generate_route_from_constraints(
     mission: Mapping[str, Any],
     restricted_zones: Optional[Sequence[Sequence[Sequence[float]]]] = None,
+    *,
+    run_sim: bool = False,
+    include_inventory_demo: bool = False,
 ) -> Dict[str, Any]:
     mod_b = mod_a.load_mod_b_module()
     plan_eval = rcp.evaluate_mission_plan(mission)
@@ -292,7 +309,17 @@ def generate_route_from_constraints(
     metrics = compute_waypoint_metrics(
         waypoints, aoi_area_m2=aoi.area_m2, speed_mps=speed_mps, constraints=constraints
     )
-    sim_out = _run_module_c_sim_if_available(norm, waypoints)
+    sim_out = (
+        run_avoidance_preview(
+            norm,
+            waypoints,
+            restricted_zones=restricted_zones,
+            include_inventory_demo=include_inventory_demo,
+            export_outputs=True,
+        )
+        if run_sim
+        else None
+    )
     MDB.get_logger().info(
         "Generated route for mission '%s': %d waypoints, %.1f m2, rz_ok=%s",
         norm.get("mission_id"),
@@ -410,6 +437,206 @@ def export_qgc_plan(
         "version": 1,
         "metadata": {"mission_id": mission_id, "exported_at": time.time()},
     }
+
+
+def export_kml_plan(
+    mission_id: str,
+    waypoints: Sequence[Mapping[str, Any]],
+    restricted_zones: Optional[Sequence[Sequence[Sequence[float]]]] = None,
+) -> str:
+    """Export waypoints & restricted no-fly zones as KML 2.2 (Autel Explorer, Parrot, Google Earth)."""
+    mid = _xml_escape(str(mission_id or "MISSION_001"))
+    coord_lines = [
+        f"{float(wp['lon']):.7f},{float(wp['lat']):.7f},{float(wp.get('altitude_m', 20.0)):.2f}"
+        for wp in waypoints
+    ]
+    placemarks: List[str] = []
+    if coord_lines:
+        placemarks.append(
+            "    <Placemark>\n"
+            f"      <name>{mid} Survey Route</name>\n"
+            "      <Style><LineStyle><color>ffeb6325</color><width>3</width></LineStyle></Style>\n"
+            "      <LineString><altitudeMode>relativeToGround</altitudeMode>\n"
+            f"        <coordinates>{' '.join(coord_lines)}</coordinates>\n"
+            "      </LineString>\n"
+            "    </Placemark>"
+        )
+    for i, wp in enumerate(waypoints):
+        act = _xml_escape(str(wp.get("action", "WAYPOINT")))
+        placemarks.append(
+            "    <Placemark>\n"
+            f"      <name>WP{i + 1} ({act})</name>\n"
+            "      <Point><altitudeMode>relativeToGround</altitudeMode>"
+            f"<coordinates>{float(wp['lon']):.7f},{float(wp['lat']):.7f},{float(wp.get('altitude_m', 20.0)):.2f}</coordinates>"
+            "</Point>\n"
+            "    </Placemark>"
+        )
+    for idx, rz in enumerate(restricted_zones or []):
+        if len(rz) < 3:
+            continue
+        ring = list(rz)
+        if ring[0] != ring[-1]:
+            ring.append(ring[0])
+        rz_coords = " ".join(f"{float(p[1]):.7f},{float(p[0]):.7f},0" for p in ring)
+        placemarks.append(
+            "    <Placemark>\n"
+            f"      <name>Restricted Zone {idx + 1}</name>\n"
+            "      <Style><PolyStyle><color>662626dc</color></PolyStyle><LineStyle><color>ff2626dc</color><width>2</width></LineStyle></Style>\n"
+            "      <Polygon><outerBoundaryIs><LinearRing><coordinates>"
+            f"{rz_coords}</coordinates></LinearRing></outerBoundaryIs></Polygon>\n"
+            "    </Placemark>"
+        )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<kml xmlns="http://www.opengis.net/kml/2.2">\n'
+        "  <Document>\n"
+        f"    <name>{mid}</name>\n"
+        + "\n".join(placemarks)
+        + "\n  </Document>\n</kml>\n"
+    )
+
+
+def export_waypoint_csv(
+    waypoints: Sequence[Mapping[str, Any]],
+    speed_mps: float = 3.0,
+    gimbal_pitch_deg: float = -90.0,
+) -> str:
+    """Export waypoints in Litchi / generic CSV autopilot format."""
+    buf = io.StringIO()
+    cols = [
+        "wp_index",
+        "latitude",
+        "longitude",
+        "altitude(m)",
+        "heading(deg)",
+        "curvesize(m)",
+        "rotationdir",
+        "gimbalmode",
+        "gimbalpitchangle",
+        "speed(m/s)",
+        "action",
+    ]
+    writer = csv.DictWriter(buf, fieldnames=cols)
+    writer.writeheader()
+    for i, wp in enumerate(waypoints):
+        writer.writerow(
+            {
+                "wp_index": i + 1,
+                "latitude": f"{float(wp['lat']):.7f}",
+                "longitude": f"{float(wp['lon']):.7f}",
+                "altitude(m)": f"{float(wp.get('altitude_m', 20.0)):.2f}",
+                "heading(deg)": "0",
+                "curvesize(m)": "0.0",
+                "rotationdir": "0",
+                "gimbalmode": "2",
+                "gimbalpitchangle": f"{float(gimbal_pitch_deg):.1f}",
+                "speed(m/s)": f"{float(speed_mps):.2f}",
+                "action": str(wp.get("action", "WAYPOINT")),
+            }
+        )
+    return buf.getvalue()
+
+
+def export_dji_wpml_kmz(
+    mission_id: str,
+    waypoints: Sequence[Mapping[str, Any]],
+    speed_mps: float = 3.0,
+    gimbal_pitch_deg: float = -90.0,
+    drone_model: str = "M3E",
+) -> bytes:
+    """Export waypoints as a DJI Pilot 2 WPML 1.0.2 KMZ archive (`wpmz/template.kml` + `wpmz/waylines.wpml`)."""
+    mid = _xml_escape(str(mission_id or "MISSION_001"))
+    now_ms = int(time.time() * 1000)
+    spd = max(0.5, min(15.0, float(speed_mps)))
+    g_pitch = float(gimbal_pitch_deg)
+    enum_map = {"M3E": (77, 0), "M3T": (77, 1), "M30T": (67, 1), "M350": (89, 0)}
+    drone_enum, sub_enum = enum_map.get(str(drone_model).upper(), (77, 0))
+    first_alt = float(waypoints[0].get("altitude_m", 20.0)) if waypoints else 20.0
+
+    mission_cfg = (
+        "    <wpml:missionConfig>\n"
+        "      <wpml:flyToWaylineMode>safely</wpml:flyToWaylineMode>\n"
+        "      <wpml:finishAction>goHome</wpml:finishAction>\n"
+        "      <wpml:exitOnRCLost>executeLostAction</wpml:exitOnRCLost>\n"
+        "      <wpml:executeRCLostAction>goBack</wpml:executeRCLostAction>\n"
+        f"      <wpml:takeOffSecurityHeight>{max(15.0, first_alt):.1f}</wpml:takeOffSecurityHeight>\n"
+        f"      <wpml:globalTransitionalSpeed>{spd:.2f}</wpml:globalTransitionalSpeed>\n"
+        "      <wpml:droneInfo>\n"
+        f"        <wpml:droneEnumValue>{drone_enum}</wpml:droneEnumValue>\n"
+        f"        <wpml:droneSubEnumValue>{sub_enum}</wpml:droneSubEnumValue>\n"
+        "      </wpml:droneInfo>\n"
+        "    </wpml:missionConfig>\n"
+    )
+
+    pm_blocks: List[str] = []
+    for i, wp in enumerate(waypoints):
+        lat = float(wp["lat"])
+        lon = float(wp["lon"])
+        alt = float(wp.get("altitude_m", first_alt))
+        pm_blocks.append(
+            "      <Placemark>\n"
+            f"        <Point><coordinates>{lon:.7f},{lat:.7f}</coordinates></Point>\n"
+            f"        <wpml:index>{i}</wpml:index>\n"
+            f"        <wpml:executeHeight>{alt:.2f}</wpml:executeHeight>\n"
+            f"        <wpml:waypointSpeed>{spd:.2f}</wpml:waypointSpeed>\n"
+            "        <wpml:waypointHeadingParam>\n"
+            "          <wpml:waypointHeadingMode>followWayline</wpml:waypointHeadingMode>\n"
+            "        </wpml:waypointHeadingParam>\n"
+            "        <wpml:waypointTurnParam>\n"
+            "          <wpml:waypointTurnMode>toPointAndStopWithDiscontinuityCurvature</wpml:waypointTurnMode>\n"
+            "          <wpml:waypointTurnDampingDist>0</wpml:waypointTurnDampingDist>\n"
+            "        </wpml:waypointTurnParam>\n"
+            f"        <wpml:gimbalPitchAngle>{g_pitch:.1f}</wpml:gimbalPitchAngle>\n"
+            "      </Placemark>"
+        )
+
+    waylines_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:wpml="http://www.dji.com/wpmz/1.0.2">\n'
+        "  <Document>\n"
+        f"    <wpml:author>Drone-Solar-Workshop-II</wpml:author>\n"
+        f"    <wpml:createTime>{now_ms}</wpml:createTime>\n"
+        f"    <wpml:updateTime>{now_ms}</wpml:updateTime>\n"
+        + mission_cfg
+        + "    <Folder>\n"
+        "      <wpml:templateId>0</wpml:templateId>\n"
+        "      <wpml:waylineId>0</wpml:waylineId>\n"
+        "      <wpml:executeHeightMode>relativeToStartPoint</wpml:executeHeightMode>\n"
+        f"      <wpml:autoFlightSpeed>{spd:.2f}</wpml:autoFlightSpeed>\n"
+        + "\n".join(pm_blocks)
+        + "\n    </Folder>\n"
+        "  </Document>\n"
+        "</kml>\n"
+    )
+
+    template_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:wpml="http://www.dji.com/wpmz/1.0.2">\n'
+        "  <Document>\n"
+        f"    <name>{mid}</name>\n"
+        f"    <wpml:author>Drone-Solar-Workshop-II</wpml:author>\n"
+        f"    <wpml:createTime>{now_ms}</wpml:createTime>\n"
+        f"    <wpml:updateTime>{now_ms}</wpml:updateTime>\n"
+        + mission_cfg
+        + "    <Folder>\n"
+        "      <wpml:templateType>waypoint</wpml:templateType>\n"
+        "      <wpml:templateId>0</wpml:templateId>\n"
+        "      <wpml:waylineCoordinateSysParam>\n"
+        "        <wpml:coordinateMode>WGS84</wpml:coordinateMode>\n"
+        "        <wpml:heightMode>relativeToStartPoint</wpml:heightMode>\n"
+        "      </wpml:waylineCoordinateSysParam>\n"
+        f"      <wpml:autoFlightSpeed>{spd:.2f}</wpml:autoFlightSpeed>\n"
+        + "\n".join(pm_blocks)
+        + "\n    </Folder>\n"
+        "  </Document>\n"
+        "</kml>\n"
+    )
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("wpmz/template.kml", template_xml.encode("utf-8"))
+        zf.writestr("wpmz/waylines.wpml", waylines_xml.encode("utf-8"))
+    return buf.getvalue()
 
 
 def save_mission_plan(

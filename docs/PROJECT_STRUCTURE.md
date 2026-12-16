@@ -29,10 +29,13 @@ Drone-Solar-Workshop-II/
 │   ├── module_b_edge.py                       # Direct georeferencing, Kalman tracking, verification, RANSAC/DBSCAN grid
 │   └── examples/                              # Reference schemas & SyntheticFarm selftest outputs
 │
-├── module_c/                                  # MODULE C — Flight Telemetry & Survey Mission Planning
-│   ├── README.md                              # Module C telemetry schema & planner documentation
-│   ├── module_c_view.py                       # [CORE] Module C telemetry, distance & attitude view
-│   ├── mission_planner_adapter.py             # Boundary -> Module B constraints -> route, restricted-zone checks & QGC .plan
+├── module_c/                                  # MODULE C — Flight Telemetry, Survey Planning & Reactive Avoidance
+│   ├── README.md                              # Module C telemetry, planner & reactive avoidance docs
+│   ├── module_c_view.py                       # [CORE] Module C telemetry, attitude & opt-in 3D sim replay view
+│   ├── mission_planner_adapter.py             # Boundary -> Module B constraints -> route, avoidance preview & QGC .plan
+│   ├── reactive_avoidance.py                  # Pure-stdlib reactive 3D LiDAR-orb contour avoidance planner
+│   ├── sim_test.py                            # Pure-stdlib 3D mission avoidance simulator (uses module_b LocalFrame)
+│   ├── run_3d_sim.py                          # Standalone Matplotlib 3D reactive avoidance debugger
 │   └── data/
 │       └── 2_drone_telemetry_per_frame.csv    # Recorded drone flight telemetry stream
 │

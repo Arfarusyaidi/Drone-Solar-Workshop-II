@@ -65,9 +65,27 @@ def test_15_1_regression_modules_a_b_c_d() -> None:
     assert mod_b.validate_geojson(data.geojson_raw) == []
     assert data.geo_state["statistics"]["processing"]["rejected_invalid_packet"] == 0
 
-    # Module C recorded telemetry & Module D backup datasets
+    # Module C recorded telemetry, pure-stdlib reactive avoidance & Module D backup datasets
     tel = mod_a.load_telemetry(ROOT / "module_c" / "data" / "2_drone_telemetry_per_frame.csv")
     assert len(tel) == 30
+    for mc_file in ("reactive_avoidance.py", "sim_test.py", "drone_hal.py"):
+        mc_tree = ast.parse((ROOT / "module_c" / mc_file).read_text(encoding="utf-8"))
+        mc_imports = set()
+        for node in ast.walk(mc_tree):
+            if isinstance(node, ast.Import):
+                mc_imports.update(n.name.split(".")[0] for n in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                mc_imports.add(node.module.split(".")[0])
+        allowed_local = {"sim_test", "reactive_avoidance", "module_b_edge", "pymavlink"}
+        bad_mc = mc_imports - sys.stdlib_module_names - allowed_local
+        assert not bad_mc, f"Non-stdlib import in module_c/{mc_file}: {bad_mc}"
+
+    import sim_test as mod_c_sim
+    lf = mod_b.LocalFrame(2.2000, 102.2500)
+    n_b, e_b = lf.to_ne(2.2005, 102.2505)
+    e_c, n_c = mod_c_sim.latlon_to_local_enu_m(2.2005, 102.2505, 2.2000, 102.2500)
+    assert abs(e_b - e_c) < 1e-9 and abs(n_b - n_c) < 1e-9, "sim_test must delegate to module_b_edge.LocalFrame"
+
     health = HS.collect_system_health()
     assert health["components"]["Module D (Plant Analytics)"]["status"] == "Healthy"
     print("       PASS")
@@ -79,7 +97,57 @@ def test_15_2_backend_db_lifecycle_reports_restricted_zones() -> None:
         tdb = Path(td) / "test.db"
         MDB.init_db(tdb)
         assert MDB.db_health(tdb)["ok"] is True
-        assert len(MDB.list_drones(tdb)) >= 3
+        drones_seeded = MDB.list_drones(tdb)
+        assert len(drones_seeded) >= 11, f"Expected 11 seeded hardware profiles, got {len(drones_seeded)}"
+
+        # Custom drone profile CRUD + Universal Drone HAL checks (Gimbal v2 quaternion + safety gate + 4 exporters)
+        import drone_hal as DH
+        import xml.etree.ElementTree as ET
+        import zipfile
+
+        saved_cd = MDB.upsert_drone_profile(
+            "TEST_CUSTOM_DRONE",
+            name="Lab Custom Hex",
+            model="Hex + Pixhawk 6X + Sony A7R",
+            manufacturer="UTeM Lab",
+            protocol="mavlink_v2",
+            export_format="qgc_plan",
+            focal_length_mm=35.0,
+            sensor_width_mm=35.9,
+            sensor_height_mm=24.0,
+            image_w=7952,
+            image_h=5304,
+            has_rtk=True,
+            db_path=tdb,
+        )
+        assert saved_cd["drone_id"] == "TEST_CUSTOM_DRONE" and saved_cd["has_rtk"] == 1
+        assert MDB.delete_drone_profile("TEST_CUSTOM_DRONE", db_path=tdb) is True
+
+        # Gimbal v2 quaternion for -90 deg pitch (nadir): q = (cos(-45°), 0, sin(-45°), 0)
+        gr, gp, gy = DH.quaternion_to_euler_deg(0.70710678, 0.0, -0.70710678, 0.0)
+        assert abs(gp - (-90.0)) < 0.1, f"Unexpected Gimbal v2 pitch: {gp}"
+
+        # Safety gate must refuse flight commands when live_commands_armed=False
+        tr_safe = DH.CsvReplayTransport(ROOT / "module_c" / "data" / "2_drone_telemetry_per_frame.csv")
+        assert tr_safe.send_rth()[0] is False
+        assert tr_safe.send_pause()[0] is False
+        assert tr_safe.upload_mission([{"lat": 2.2, "lon": 102.25, "altitude_m": 20.0}])[0] is False
+
+        # Multi-vendor mission exporters (.plan, DJI WPML .kmz, .kml, .csv)
+        sample_wps = [
+            {"wp_index": 1, "lat": 2.2000, "lon": 102.2500, "altitude_m": 25.0, "action": "TAKEOFF"},
+            {"wp_index": 2, "lat": 2.2005, "lon": 102.2505, "altitude_m": 25.0, "action": "RTH_LAND"},
+        ]
+        kmz_bytes = MPA.export_dji_wpml_kmz("TEST_M3E", sample_wps, speed_mps=4.0, drone_model="M3E")
+        with zipfile.ZipFile(io.BytesIO(kmz_bytes), "r") as zf:
+            names = set(zf.namelist())
+            assert "wpmz/template.kml" in names and "wpmz/waylines.wpml" in names, names
+            ET.fromstring(zf.read("wpmz/waylines.wpml"))
+            ET.fromstring(zf.read("wpmz/template.kml"))
+        kml_str = MPA.export_kml_plan("TEST_AUTEL", sample_wps, restricted_zones=[[[2.2, 102.25], [2.2, 102.251], [2.201, 102.251]]])
+        ET.fromstring(kml_str.encode("utf-8"))
+        csv_str = MPA.export_waypoint_csv(sample_wps, speed_mps=4.0)
+        assert "latitude,longitude,altitude(m)" in csv_str and "TAKEOFF" in csv_str
 
         # Site persistence & coordinate validation
         MDB.upsert_site("Test Array A", 2.201, 102.251, boundary=[[2.2, 102.25], [2.2, 102.251], [2.201, 102.251]], db_path=tdb)
@@ -106,6 +174,72 @@ def test_15_2_backend_db_lifecycle_reports_restricted_zones() -> None:
         rz = [[[2.1998, 102.2504], [2.1998, 102.2506], [2.2002, 102.2506], [2.2002, 102.2504]]]
         rz_res = MPA.check_restricted_zones(wps, rz)
         assert rz_res["ok"] is False and len(rz_res["segment_violations"]) == 1, rz_res
+
+        # Module C reactive 3D avoidance preview around restricted zone (no disk side effects)
+        sim_preview = MPA.run_avoidance_preview(
+            {"mission_id": "TEST_LIFE_01", "survey": {"altitude_m": 25.0}},
+            wps,
+            restricted_zones=rz,
+            include_inventory_demo=False,
+            export_outputs=False,
+            max_steps=400,
+        )
+        assert sim_preview["ok"] is True, sim_preview
+        assert sim_preview["resolved_altitude_m"] == 25.0, sim_preview
+        assert sim_preview["obstacle_count"] == 1, sim_preview
+        assert sim_preview["reached_final_waypoint"] is True, sim_preview
+        assert len(sim_preview["detour_history"]) >= 1, "Expected detour around crossing restricted zone"
+
+        # Stress Test 1: 35 dense small random obstacles across 95m corridor -> zero rotation traps, 100% reach
+        import math as _math
+        import sim_test as mod_c_sim
+        clutter_res = mod_c_sim.run_cluttered_obstacle_demo(count=35, seed=42, export_outputs=False)
+        assert clutter_res["reached_final_waypoint"] is True, f"Failed to reach goal in 35-obstacle clutter: {clutter_res}"
+        clutter_recs = clutter_res["sim_result"].records
+        assert all(not r.matched_zone_ids for r in clutter_recs), "Drone collided with obstacle interior in clutter test"
+        # Ensure zero in-place orbiting (no 20-step sliding window with < 2.5m net horizontal displacement)
+        for k in range(20, len(clutter_recs)):
+            x0, y0, _ = clutter_recs[k - 20].pos_enu
+            x1, y1, _ = clutter_recs[k].pos_enu
+            assert _math.hypot(x1 - x0, y1 - y0) >= 2.5, f"Detected in-place orbit trap at step {k}"
+        assert clutter_res["max_plan_ms"] < 200.0, f"A* replan too slow: {clutter_res['max_plan_ms']:.1f}ms"
+
+        # Stress Test 2: Sealed physical wall (±150m beyond local 2D window) -> clean VERTICAL_OVERPASS climb & goal completion
+        ref_lat, ref_lon = 2.2000, 102.2500
+        end_lat, end_lon = mod_c_sim.local_enu_m_to_latlon(50.0, 0.0, ref_lat, ref_lon)
+        wall_corners = [(22.0, -150.0), (28.0, -150.0), (28.0, 150.0), (22.0, 150.0), (22.0, -150.0)]
+        wall_ring = [list(reversed(mod_c_sim.local_enu_m_to_latlon(ex, ny, ref_lat, ref_lon))) for ex, ny in wall_corners]
+        phys_wall = mod_c_sim.GeoJSONZone("phys_wall", "Polygon", {"keepout_column": False}, [wall_ring])
+        overpass_res = mod_c_sim.run_module_c_simulation(
+            waypoints=[
+                {"wp_index": 1, "lat": ref_lat, "lon": ref_lon, "altitude_m": 3.0},
+                {"wp_index": 2, "lat": end_lat, "lon": end_lon, "altitude_m": 3.0},
+            ],
+            extra_zones=[phys_wall],
+            ref_lat=ref_lat,
+            ref_lon=ref_lon,
+            drone_alt_m=3.0,
+            obstacle_height_m=5.0,
+            export_outputs=False,
+            max_steps=300,
+        )
+        assert overpass_res["overpass_steps"] > 0 and overpass_res["reached_final_waypoint"] is True, overpass_res
+
+        # Stress Test 3: Sealed restricted no-fly wall -> clean BLOCKED_NO_FLY hold (never spins!)
+        nfz_wall = mod_c_sim.GeoJSONZone("nfz_wall", "Polygon", {"keepout_column": True}, [wall_ring])
+        blocked_res = mod_c_sim.run_module_c_simulation(
+            waypoints=[
+                {"wp_index": 1, "lat": ref_lat, "lon": ref_lon, "altitude_m": 12.0},
+                {"wp_index": 2, "lat": end_lat, "lon": end_lon, "altitude_m": 12.0},
+            ],
+            extra_zones=[nfz_wall],
+            ref_lat=ref_lat,
+            ref_lon=ref_lon,
+            drone_alt_m=12.0,
+            export_outputs=False,
+            max_steps=300,
+        )
+        assert blocked_res["blocked_steps"] >= 5 and blocked_res["reached_final_waypoint"] is False, blocked_res
 
         # PDF & CSV report generation + engineering severity, work-order, asset_blocks & historical recurrence
         data = PA.load_pipeline_output(PA.REAL_OUTPUT_DIR)

@@ -40,84 +40,25 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
-for _p in (ROOT, ROOT / "pipeline", ROOT / "module_a", ROOT / "module_b"):
+for _p in (ROOT, ROOT / "pipeline", ROOT / "module_a", ROOT / "module_b", ROOT / "module_c"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+import drone_hal as dhal                   # noqa: E402
 import module_a_pipeline as mod_a          # noqa: E402
 import module_b_edge as mod_b              # noqa: E402
 import run_current_pipeline as rcp         # noqa: E402
 
 
 # --------------------------------------------------------------------------- #
-# Live MAVLink Telemetry Listener (Pixhawk / ArduPilot / PX4)
+# Live MAVLink Telemetry Listener (delegates to module_c/drone_hal.py)
 # --------------------------------------------------------------------------- #
-class MavlinkTelemetrySource:
-    """Background MAVLink reader maintaining the latest DronePose from Pixhawk / ArduPilot / PX4."""
+class MavlinkTelemetrySource(dhal.MavlinkTransport):
+    """Backward-compatible MAVLink listener backed by `drone_hal.MavlinkTransport`
+    (supports ArduPilot, PX4, Parrot, and SIYI Gimbal v2 quaternion attitude)."""
 
     def __init__(self, endpoint: str, baud: int = 57600) -> None:
-        try:
-            from pymavlink import mavutil
-        except ImportError as exc:
-            raise RuntimeError("pymavlink is required for --mavlink mode: pip install pymavlink") from exc
-        self._conn = mavutil.mavlink_connection(endpoint, baud=baud)
-        self._lock = threading.Lock()
-        self._stop = threading.Event()
-        self._pose: Dict[str, float] = {
-            "latitude": math.nan, "longitude": math.nan, "altitude_m": math.nan,
-            "yaw": 0.0, "pitch": 0.0, "roll": 0.0,
-            "gimbal_yaw": 0.0, "gimbal_pitch": -90.0, "gimbal_roll": 0.0,
-            "timestamp": 0.0,
-        }
-        self._thread = threading.Thread(target=self._loop, daemon=True)
-        self._thread.start()
-
-    def _loop(self) -> None:
-        while not self._stop.is_set():
-            msg = self._conn.recv_match(
-                type=["GLOBAL_POSITION_INT", "ATTITUDE", "MOUNT_ORIENTATION"],
-                blocking=True,
-                timeout=0.5,
-            )
-            if msg is None:
-                continue
-            mtype = msg.get_type()
-            now = time.time()
-            with self._lock:
-                if mtype == "GLOBAL_POSITION_INT":
-                    self._pose["latitude"] = msg.lat / 1e7
-                    self._pose["longitude"] = msg.lon / 1e7
-                    self._pose["altitude_m"] = msg.relative_alt / 1000.0
-                    if getattr(msg, "hdg", 65535) != 65535:
-                        self._pose["yaw"] = msg.hdg / 100.0
-                    self._pose["timestamp"] = now
-                elif mtype == "ATTITUDE":
-                    self._pose["roll"] = math.degrees(msg.roll)
-                    self._pose["pitch"] = math.degrees(msg.pitch)
-                    self._pose["yaw"] = math.degrees(msg.yaw) % 360.0
-                    self._pose["timestamp"] = now
-                elif mtype == "MOUNT_ORIENTATION":
-                    self._pose["gimbal_roll"] = float(msg.roll)
-                    self._pose["gimbal_pitch"] = float(msg.pitch)
-                    self._pose["gimbal_yaw"] = float(msg.yaw)
-                    self._pose["timestamp"] = now
-
-    def latest_pose(self) -> Optional[Dict[str, float]]:
-        with self._lock:
-            p = dict(self._pose)
-        if not (math.isfinite(p["latitude"]) and math.isfinite(p["longitude"]) and math.isfinite(p["altitude_m"])):
-            return None
-        if p["altitude_m"] <= 0.5 or p["timestamp"] <= 0:
-            return None
-        return p
-
-    def close(self) -> None:
-        self._stop.set()
-        self._thread.join(timeout=1.5)
-        try:
-            self._conn.close()
-        except Exception:
-            pass
+        super().__init__(endpoint, baud=baud, live_commands_armed=False, auto_start=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -171,12 +112,35 @@ def run_edge(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     mission_raw = json.loads(Path(args.mission).read_text(encoding="utf-8"))
 
-    # Telemetry source: live MAVLink or recorded CSV
-    mav_src: Optional[MavlinkTelemetrySource] = None
+    # Optional hardware profile override (--profile HOLYBRO_X500_SIYI_A8, DJI_M3E, etc.)
+    gimbal_yaw_abs = bool(args.gimbal_yaw_abs)
+    if args.profile:
+        prof = dhal.get_default_profile(args.profile)
+        if prof is None:
+            raise ValueError(
+                f"Unknown drone profile '{args.profile}'. Available: {[p.drone_id for p in dhal.DEFAULT_DRONE_PROFILES]}"
+            )
+        cam_block = dict(mission_raw.get("camera") or {})
+        cam_block["focal_length_mm"] = prof.focal_length_mm
+        cam_block["sensor_width_mm"] = prof.sensor_width_mm
+        cam_block["sensor_height_mm"] = prof.sensor_height_mm
+        mission_raw["camera"] = cam_block
+        gimbal_yaw_abs = gimbal_yaw_abs or bool(prof.gimbal_yaw_is_absolute)
+        print(
+            f"[HAL] Applied drone profile {prof.drone_id} ({prof.name}): "
+            f"f={prof.focal_length_mm}mm sensor={prof.sensor_width_mm}x{prof.sensor_height_mm}mm "
+            f"gimbal_yaw_abs={gimbal_yaw_abs}"
+        )
+
+    # Telemetry source: live MAVLink, HTTP/JSON companion, or recorded CSV
+    mav_src: Optional[dhal.DroneTransport] = None
     csv_tel: List[Dict[str, float]] = []
     if args.mavlink:
         print(f"[Telemetry] Connecting MAVLink: {args.mavlink} (baud={args.baud})")
         mav_src = MavlinkTelemetrySource(args.mavlink, baud=args.baud)
+    elif args.http_telemetry:
+        print(f"[Telemetry] Polling HTTP/JSON companion bridge: {args.http_telemetry}")
+        mav_src = dhal.HttpTelemetryTransport(args.http_telemetry)
     else:
         csv_tel = mod_a.load_telemetry(Path(args.telemetry))
         print(f"[Telemetry] Loaded {len(csv_tel)} recorded rows from {args.telemetry}")
@@ -213,7 +177,7 @@ def run_edge(args: argparse.Namespace) -> int:
     eng_b = mod_b.ModuleBEdge(
         mission,
         tracker_config=cfg,
-        gimbal_yaw_is_absolute=args.gimbal_yaw_abs,
+        gimbal_yaw_is_absolute=gimbal_yaw_abs,
         event_log_path=out_dir / "module_b_events.jsonl",
         checkpoint_path=(out_dir / "checkpoint.json") if args.checkpoint_every > 0 else None,
         checkpoint_every_frames=args.checkpoint_every,
@@ -344,7 +308,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--camera", default="0", help="Camera index, RTSP URL, or Jetson GStreamer pipeline string")
     ap.add_argument("--video", default=None, help="Optional video file instead of live camera")
     ap.add_argument("--images-dir", default=None, help="Optional folder of images instead of live camera (bench test)")
-    ap.add_argument("--mavlink", default=None, help="Live MAVLink endpoint (e.g. /dev/ttyTHS1 or udp:127.0.0.1:14550)")
+    ap.add_argument("--profile", default=None, help="Apply verified drone camera/gimbal profile from module_c/drone_hal.py (e.g. HOLYBRO_X500_SIYI_A8)")
+    ap.add_argument("--mavlink", default=None, help="Live MAVLink endpoint (e.g. /dev/ttyTHS1, /dev/ttyACM0, or udp:0.0.0.0:14550)")
+    ap.add_argument("--http-telemetry", default=None, help="Optional HTTP/JSON companion telemetry URL (ROS 2 / DJI Cloud bridge)")
     ap.add_argument("--baud", type=int, default=57600, help="MAVLink serial baud rate")
     ap.add_argument("--telemetry", default=str(rcp.DEFAULT_TELEMETRY), help="Fallback CSV telemetry for bench testing")
     ap.add_argument("--fps", type=float, default=2.0, help="Target processing rate (frames per second)")

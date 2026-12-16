@@ -4,8 +4,10 @@ import csv
 import importlib
 import json
 import math
+import random
 import sys
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -51,6 +53,10 @@ class SimRunResult:
     records: list[SimStepRecord]
     detour_history: list[Any]
     exported_files: dict[str, Path] = field(default_factory=dict)
+    reached_final_waypoint: bool = False
+    overpass_steps: int = 0
+    blocked_steps: int = 0
+    max_plan_ms: float = 0.0
 
 
 def _log(level: str, msg: str) -> None:
@@ -62,40 +68,58 @@ def find_workshop_root(start_path: Path | None = None) -> Path:
     search_starts = [anchor if anchor.is_dir() else anchor.parent, Path.cwd().resolve()]
 
     for base in search_starts:
-        if base.name.lower() == "workshop-ii":
-            return base
-        for parent in [base, *base.parents]:
-            if parent.name.lower() == "workshop-ii":
-                return parent
-            direct_child = parent / "WORKSHOP-II"
-            if direct_child.is_dir():
-                return direct_child.resolve()
+        for candidate in (base, *base.parents):
+            if (candidate / "module_b" / "module_b_edge.py").is_file():
+                return candidate.resolve()
 
     return Path(__file__).resolve().parent.parent.resolve()
 
 
 def _ensure_module_b_on_syspath(workshop_root: Path) -> None:
     for mod_dir in (
-        workshop_root / "mod_b_edge_V2",
-        workshop_root / "module_b_edge_output",
-        workshop_root / "outputs",
+        workshop_root / "module_b",
+        workshop_root / "module_c",
         workshop_root,
     ):
         if mod_dir.is_dir() and str(mod_dir) not in sys.path:
             sys.path.insert(0, str(mod_dir))
 
 
+def _import_module_b_edge(workshop_root: Path | None = None):
+    root = workshop_root or find_workshop_root()
+    _ensure_module_b_on_syspath(root)
+    return importlib.import_module("module_b_edge")
+
+
 def check_module_b_edge(workshop_root: Path, module_name: str = "module_b_edge") -> None:
     _ensure_module_b_on_syspath(workshop_root)
     try:
         mod = importlib.import_module(module_name)
-        _log(
-            "INFO",
-            f"Imported '{module_name}' from {getattr(mod, '__file__', 'unknown')} "
-            "(ignoring temp GeoJSONs in mod_b_edge_V2)",
-        )
+        _log("INFO", f"Imported '{module_name}' from {getattr(mod, '__file__', 'unknown')}")
     except Exception as exc:
         _log("WARN", f"Could not import '{module_name}': {exc}")
+
+
+def restricted_zones_to_geojson_zones(
+    restricted_zones: Sequence[Sequence[Sequence[float]]] | None,
+) -> list[GeoJSONZone]:
+    """Convert Plan Mission restricted zones ([lat, lon] rings) to GeoJSONZone ([lon, lat]) obstacles."""
+    zones: list[GeoJSONZone] = []
+    for idx, rz in enumerate(restricted_zones or []):
+        if len(rz) < 3:
+            continue
+        ring_lonlat = [[float(pt[1]), float(pt[0])] for pt in rz]
+        if ring_lonlat[0] != ring_lonlat[-1]:
+            ring_lonlat.append(list(ring_lonlat[0]))
+        zones.append(
+            GeoJSONZone(
+                feature_id=f"restricted_zone_{idx}",
+                geometry_type="Polygon",
+                properties={"source": "restricted_zone", "keepout_column": True},
+                rings_lonlat=[ring_lonlat],
+            )
+        )
+    return zones
 
 
 def load_geojson_from_output(workshop_root: Path, relative_geojson: Path) -> list[GeoJSONZone]:
@@ -152,20 +176,21 @@ def load_geojson_from_output(workshop_root: Path, relative_geojson: Path) -> lis
     return zones
 
 
+@lru_cache(maxsize=64)
+def _cached_local_frame(ref_lat: float, ref_lon: float):
+    """Return module_b_edge.LocalFrame (WGS84 radii of curvature — sole geo source of truth)."""
+    mod_b = _import_module_b_edge()
+    return mod_b.LocalFrame(float(ref_lat), float(ref_lon))
+
+
 def latlon_to_local_enu_m(lat: float, lon: float, ref_lat: float, ref_lon: float) -> tuple[float, float]:
-    meters_per_deg_lat = 111_320.0
-    meters_per_deg_lon = 111_320.0 * math.cos(math.radians(ref_lat))
-    east_m = (lon - ref_lon) * meters_per_deg_lon
-    north_m = (lat - ref_lat) * meters_per_deg_lat
-    return east_m, north_m
+    north_m, east_m = _cached_local_frame(ref_lat, ref_lon).to_ne(float(lat), float(lon))
+    return float(east_m), float(north_m)
 
 
 def local_enu_m_to_latlon(east_m: float, north_m: float, ref_lat: float, ref_lon: float) -> tuple[float, float]:
-    meters_per_deg_lat = 111_320.0
-    meters_per_deg_lon = 111_320.0 * math.cos(math.radians(ref_lat))
-    lat = ref_lat + (north_m / meters_per_deg_lat)
-    lon = ref_lon + (east_m / meters_per_deg_lon)
-    return lat, lon
+    lat, lon = _cached_local_frame(ref_lat, ref_lon).to_ll(float(north_m), float(east_m))
+    return float(lat), float(lon)
 
 
 def _point_in_ring_lonlat(lon: float, lat: float, ring: list[list[float]]) -> bool:
@@ -359,13 +384,60 @@ def load_waypoints_from_mission_files(
     return enu_wps, ref_lat, ref_lon, extra_zones
 
 
+def generate_cluttered_obstacle_zones(
+    ref_lat: float,
+    ref_lon: float,
+    *,
+    count: int = 30,
+    seed: int = 42,
+    corridor_len_m: float = 90.0,
+    corridor_half_w_m: float = 20.0,
+    min_size_m: float = 1.2,
+    max_size_m: float = 3.0,
+    keepout_column: bool = False,
+) -> list[GeoJSONZone]:
+    """Deterministically generate small random obstacle polygons scattered across a test corridor
+    (starts at (0,0) -> (corridor_len_m, 0) in ENU), keeping clear of start/goal endpoints."""
+    rng = random.Random(int(seed))
+    zones: list[GeoJSONZone] = []
+    for idx in range(int(count)):
+        cx = rng.uniform(10.0, max(15.0, corridor_len_m - 10.0))
+        cy = rng.uniform(-corridor_half_w_m, corridor_half_w_m)
+        hw = 0.5 * rng.uniform(min_size_m, max_size_m)
+        hl = 0.5 * rng.uniform(min_size_m, max_size_m)
+        corners_enu = [
+            (cx - hw, cy - hl),
+            (cx + hw, cy - hl),
+            (cx + hw, cy + hl),
+            (cx - hw, cy + hl),
+            (cx - hw, cy - hl),
+        ]
+        ring_lonlat: list[list[float]] = []
+        for ex, ny in corners_enu:
+            la, lo = local_enu_m_to_latlon(ex, ny, ref_lat, ref_lon)
+            ring_lonlat.append([lo, la])
+        zones.append(
+            GeoJSONZone(
+                feature_id=f"clutter_obs_{idx:02d}",
+                geometry_type="Polygon",
+                properties={"source": "clutter_demo", "keepout_column": bool(keepout_column)},
+                rings_lonlat=[ring_lonlat],
+            )
+        )
+    return zones
+
+
 @dataclass
 class MissionSimConfig:
     geojson_rel_path: Path = Path("outputs") / "module_b_inventory.geojson"
+    obstacle_geojson_path: Path | None = None
+    restricted_zones: list[list[list[float]]] = field(default_factory=list)
+    extra_zones: list[GeoJSONZone] = field(default_factory=list)
+    include_inventory_as_obstacles: bool = False
     origin_lat: float | None = None
     origin_lon: float | None = None
     obstacle_height_m: float = 5.0
-    drone_alt_m: float = 3.0
+    drone_alt_m: float = 12.0
     orb_radius_m: float = 3.0
     clearance_radius_m: float = 0.5
     grid_res_m: float = 0.75
@@ -448,17 +520,40 @@ def export_sim_outputs(sim_result: SimRunResult, out_dir: Path | None = None) ->
             )
 
     summary_path = target_dir / "sim_3d_detour_summary.json"
+    obstacle_polys_enu: list[dict[str, Any]] = []
+    if sim_result.ref_lat is not None and sim_result.ref_lon is not None:
+        for z in sim_result.zones:
+            if not z.rings_lonlat:
+                continue
+            pts_enu = [
+                list(latlon_to_local_enu_m(float(pt[1]), float(pt[0]), sim_result.ref_lat, sim_result.ref_lon))
+                for pt in z.rings_lonlat[0]
+            ]
+            obstacle_polys_enu.append(
+                {
+                    "id": z.feature_id,
+                    "keepout_column": bool((z.properties or {}).get("keepout_column", False)),
+                    "points_enu": [[round(p[0], 3), round(p[1], 3)] for p in pts_enu],
+                }
+            )
     summary_payload = {
         "ref_lat": sim_result.ref_lat,
         "ref_lon": sim_result.ref_lon,
         "nominal_waypoints": [list(w) for w in sim_result.nominal_waypoints],
         "total_steps": len(sim_result.records),
+        "reached_final_waypoint": bool(sim_result.reached_final_waypoint),
+        "overpass_steps": int(sim_result.overpass_steps),
+        "blocked_steps": int(sim_result.blocked_steps),
+        "max_plan_ms": round(float(sim_result.max_plan_ms), 3),
+        "obstacle_count": len(sim_result.zones),
+        "obstacles_enu": obstacle_polys_enu,
         "final_pos_enu": list(sim_result.records[-1].pos_enu) if sim_result.records else None,
         "detours": [
             {
                 "obstacle_ids": getattr(d, "obstacle_ids", []),
                 "side": getattr(d, "side", ""),
                 "reason": getattr(d, "reason", ""),
+                "plan_time_ms": round(float(getattr(d, "plan_time_ms", 0.0)), 3),
                 "detour_waypoints": [list(w) for w in getattr(d, "detour_waypoints", [])],
                 "rejoin_point": list(getattr(d, "rejoin_point", ())),
             }
@@ -474,9 +569,17 @@ def run_sim_test(config: MissionSimConfig | None = None) -> SimRunResult:
     _log("INFO", "Starting sim_test.py simulation brain with reactive_avoidance.py")
 
     workshop_root = find_workshop_root()
-    _log("INFO", f"Resolved WORKSHOP-II root: {workshop_root}")
+    _log("INFO", f"Resolved repository root: {workshop_root}")
     check_module_b_edge(workshop_root, "module_b_edge")
-    zones = load_geojson_from_output(workshop_root, cfg.geojson_rel_path)
+
+    # Obstacles: restricted no-fly zones + extra_zones + optional obstacle GeoJSON (+ optional demo inventory)
+    zones: list[GeoJSONZone] = restricted_zones_to_geojson_zones(cfg.restricted_zones)
+    if cfg.extra_zones:
+        zones.extend(cfg.extra_zones)
+    if cfg.obstacle_geojson_path is not None:
+        zones.extend(load_geojson_from_output(workshop_root, Path(cfg.obstacle_geojson_path)))
+    if cfg.include_inventory_as_obstacles:
+        zones.extend(load_geojson_from_output(workshop_root, cfg.geojson_rel_path))
 
     ref_lat = cfg.origin_lat
     ref_lon = cfg.origin_lon
@@ -508,7 +611,7 @@ def run_sim_test(config: MissionSimConfig | None = None) -> SimRunResult:
         if (ref_lat is None or ref_lon is None) and zones and zones[0].rings_lonlat[0]:
             ref_lon = zones[0].rings_lonlat[0][0][0]
             ref_lat = zones[0].rings_lonlat[0][0][1]
-            _log("INFO", f"Using first GeoJSON vertex as local ENU origin: lat={ref_lat:.6f}, lon={ref_lon:.6f}")
+            _log("INFO", f"Using first obstacle vertex as local ENU origin: lat={ref_lat:.6f}, lon={ref_lon:.6f}")
 
         if len(file_wps) >= 2:
             nominal_wps = file_wps
@@ -524,7 +627,7 @@ def run_sim_test(config: MissionSimConfig | None = None) -> SimRunResult:
             )
 
     if not zones:
-        _log("ALERT", "No GeoJSON zones available; simulation will run with 0 zones.")
+        _log("INFO", "No obstacle or restricted zones supplied; simulation will fly nominal route cleanly.")
 
     if ref_lat is None or ref_lon is None:
         _log("ALERT", "Missing reference (lat, lon) origin.")
@@ -551,7 +654,8 @@ def run_sim_test(config: MissionSimConfig | None = None) -> SimRunResult:
         )
 
     max_wp_alt = max(w[2] for w in nominal_wps)
-    effective_obs_h = max(float(cfg.obstacle_height_m), max_wp_alt + 2.0)
+    has_keepout_column = any(z.properties.get("keepout_column") for z in zones) or cfg.include_inventory_as_obstacles
+    effective_obs_h = max(float(cfg.obstacle_height_m), max_wp_alt + 2.0) if has_keepout_column else float(cfg.obstacle_height_m)
 
     planner = ReactiveGeoJsonPlanner(
         ref_lat=ref_lat,
@@ -594,6 +698,11 @@ def run_sim_test(config: MissionSimConfig | None = None) -> SimRunResult:
             ),
         )
     )
+
+    reached_final = False
+    overpass_steps = 0
+    blocked_steps = 0
+    consec_blocked = 0
 
     for step in range(1, cfg.max_steps + 1):
         seg_start_pt = nominal_wps[wp_idx - 1]
@@ -663,7 +772,20 @@ def run_sim_test(config: MissionSimConfig | None = None) -> SimRunResult:
             )
         )
 
+        if mode == "VERTICAL_OVERPASS":
+            overpass_steps += 1
+        if mode == "BLOCKED_NO_FLY":
+            blocked_steps += 1
+            consec_blocked += 1
+        else:
+            consec_blocked = 0
+
+        if consec_blocked >= 5:
+            _log("ALERT", f"Step {step}: Corridor sealed by no-fly zone; stopping simulation cleanly (BLOCKED_NO_FLY).")
+            break
+
         if wp_idx == len(nominal_wps) - 1 and math.dist(pos, target) <= cfg.step_m * 1.1:
+            reached_final = True
             _log(
                 "INFO",
                 f"Step {step}: Reached final waypoint at ({pos[0]:.1f}, {pos[1]:.1f}, {pos[2]:.1f}m).",
@@ -678,6 +800,10 @@ def run_sim_test(config: MissionSimConfig | None = None) -> SimRunResult:
         nominal_waypoints=nominal_wps,
         records=records,
         detour_history=list(planner.detour_history),
+        reached_final_waypoint=reached_final,
+        overpass_steps=overpass_steps,
+        blocked_steps=blocked_steps,
+        max_plan_ms=float(planner.max_plan_ms),
     )
     if cfg.export_outputs:
         result.exported_files = export_sim_outputs(result)
@@ -693,9 +819,13 @@ def run_module_c_simulation(
     mission: Mapping[str, Any] | None = None,
     waypoints: Sequence[Mapping[str, Any]] | None = None,
     *,
+    restricted_zones: Sequence[Sequence[Sequence[float]]] | None = None,
+    extra_zones: Sequence[GeoJSONZone] | None = None,
     ref_lat: float | None = None,
     ref_lon: float | None = None,
     geojson_rel_path: Path = Path("outputs") / "module_b_inventory.geojson",
+    obstacle_geojson_path: Path | None = None,
+    include_inventory_as_obstacles: bool = False,
     drone_alt_m: float | None = None,
     obstacle_height_m: float = 5.0,
     orb_radius_m: float = 3.0,
@@ -704,14 +834,21 @@ def run_module_c_simulation(
     max_steps: int = 1200,
     export_outputs: bool = True,
 ) -> dict[str, Any]:
-    resolved_alt = float(drone_alt_m) if drone_alt_m is not None else 3.0
-    if not resolved_alt and isinstance(mission, Mapping):
+    resolved_alt: float | None = float(drone_alt_m) if drone_alt_m is not None else None
+    if resolved_alt is None and isinstance(mission, Mapping):
         survey = mission.get("survey") or {}
-        if survey.get("altitude_agl_m") is not None:
-            resolved_alt = float(survey["altitude_agl_m"])
+        alt_val = survey.get("altitude_m") if survey.get("altitude_m") is not None else survey.get("altitude_agl_m")
+        if alt_val is not None:
+            resolved_alt = float(alt_val)
+    if resolved_alt is None:
+        resolved_alt = 12.0
 
     cfg = MissionSimConfig(
         geojson_rel_path=Path(geojson_rel_path),
+        obstacle_geojson_path=Path(obstacle_geojson_path) if obstacle_geojson_path is not None else None,
+        restricted_zones=[[[float(p[0]), float(p[1])] for p in rz] for rz in (restricted_zones or []) if len(rz) >= 3],
+        extra_zones=list(extra_zones or []),
+        include_inventory_as_obstacles=bool(include_inventory_as_obstacles),
         origin_lat=ref_lat,
         origin_lon=ref_lon,
         obstacle_height_m=float(obstacle_height_m),
@@ -760,14 +897,69 @@ def run_module_c_simulation(
             }
         )
 
+    detour_waypoints_ll: list[list[float]] = []
+    if sim_res.ref_lat is not None and sim_res.ref_lon is not None:
+        for det in sim_res.detour_history:
+            for wx, wy, _ in getattr(det, "detour_waypoints", []):
+                dlat, dlon = local_enu_m_to_latlon(wx, wy, sim_res.ref_lat, sim_res.ref_lon)
+                detour_waypoints_ll.append([round(dlat, 7), round(dlon, 7)])
+
     return {
         "ok": len(sim_res.records) > 0,
+        "reached_final_waypoint": bool(sim_res.reached_final_waypoint),
+        "overpass_steps": int(sim_res.overpass_steps),
+        "blocked_steps": int(sim_res.blocked_steps),
+        "max_plan_ms": float(sim_res.max_plan_ms),
         "sim_result": sim_res,
         "telemetry_rows": telemetry_rows,
         "detour_history": sim_res.detour_history,
+        "detour_waypoints_ll": detour_waypoints_ll,
         "nominal_waypoints": sim_res.nominal_waypoints,
+        "obstacle_count": len(sim_res.zones),
+        "resolved_altitude_m": resolved_alt,
         "exported_files": sim_res.exported_files,
     }
+
+
+def run_cluttered_obstacle_demo(
+    *,
+    count: int = 30,
+    seed: int = 42,
+    corridor_len_m: float = 95.0,
+    drone_alt_m: float = 3.0,
+    obstacle_height_m: float = 6.0,
+    export_outputs: bool = True,
+) -> dict[str, Any]:
+    """Run a reproducible cluttered small-obstacle stress demo (no rotation traps)."""
+    ref_lat, ref_lon = 2.2000, 102.2500
+    end_lat, end_lon = local_enu_m_to_latlon(corridor_len_m, 0.0, ref_lat, ref_lon)
+    wps = [
+        {"wp_index": 1, "lat": ref_lat, "lon": ref_lon, "altitude_m": drone_alt_m, "action": "TAKEOFF"},
+        {"wp_index": 2, "lat": end_lat, "lon": end_lon, "altitude_m": drone_alt_m, "action": "RTH_LAND"},
+    ]
+    zones = generate_cluttered_obstacle_zones(
+        ref_lat,
+        ref_lon,
+        count=count,
+        seed=seed,
+        corridor_len_m=corridor_len_m,
+        corridor_half_w_m=18.0,
+        keepout_column=False,
+    )
+    return run_module_c_simulation(
+        mission={"mission_id": f"CLUTTER_DEMO_{count}", "survey": {"altitude_m": drone_alt_m}},
+        waypoints=wps,
+        extra_zones=zones,
+        ref_lat=ref_lat,
+        ref_lon=ref_lon,
+        drone_alt_m=drone_alt_m,
+        obstacle_height_m=obstacle_height_m,
+        orb_radius_m=2.2,
+        clearance_radius_m=0.5,
+        step_m=1.0,
+        max_steps=600,
+        export_outputs=export_outputs,
+    )
 
 
 if __name__ == "__main__":

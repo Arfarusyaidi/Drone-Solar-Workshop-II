@@ -174,6 +174,122 @@ def render_settings_page(
                     help="Enable if telemetry logs absolute compass gimbal yaw instead of yaw relative to airframe heading.",
                 )
 
+            with st.container(border=True):
+                st.markdown("**:material/settings_input_antenna: Live drone hardware link & safety gate**")
+                st.caption(
+                    "Connect any MAVLink 2.0 drone (Pixhawk/ArduPilot/PX4/Parrot/SIYI via USB, UART, SiK radio, or UDP) "
+                    "or an HTTP/JSON companion bridge. Flight commands remain locked until a real heartbeat is verified "
+                    "AND the operator explicitly enables live commands."
+                )
+                l1, l2, l3 = st.columns([1.2, 2.0, 0.9])
+                hal_proto = l1.selectbox(
+                    "Link protocol",
+                    options=["mavlink_v2", "http_json", "offline"],
+                    index=0,
+                    key="hal_link_protocol",
+                )
+                hal_endpoint = l2.text_input(
+                    "Endpoint (Serial / UDP / URL)",
+                    value=st.session_state.get("hal_link_endpoint", "udp:0.0.0.0:14550"),
+                    placeholder="udp:0.0.0.0:14550 or /dev/ttyTHS1 or COM4 or http://192.168.1.50:8765/telemetry",
+                    key="hal_link_endpoint",
+                )
+                hal_baud = int(
+                    l3.number_input("Baud", min_value=9600, max_value=1500000, value=57600, step=9600, key="hal_link_baud")
+                )
+
+                p1, p2 = st.columns([1.2, 2.2], vertical_alignment="center")
+                if p1.button("Probe / Test link", icon=":material/sensors:", width="stretch", key="hal_probe_btn"):
+                    import drone_hal as DH
+
+                    probe_res = DH.probe_endpoint(hal_proto, hal_endpoint, baud=hal_baud, timeout_s=2.0)
+                    st.session_state["hal_last_probe"] = probe_res
+                    if probe_res.get("connected"):
+                        st.success(probe_res["detail"])
+                    else:
+                        st.info(probe_res["detail"])
+
+                p2.toggle(
+                    "Enable live flight commands (Safety Override — Upload / Pause / RTH)",
+                    value=False,
+                    key="pref_live_flight_commands_armed",
+                    help="Double safety gate: commands still require an active live MAVLink heartbeat.",
+                )
+
+                last_probe = st.session_state.get("hal_last_probe")
+                if isinstance(last_probe, dict) and last_probe.get("telemetry"):
+                    tel = last_probe["telemetry"]
+                    st.caption(
+                        f"Last probe: **{'Connected' if last_probe.get('connected') else 'Offline'}** · "
+                        f"Mode: `{tel.get('flight_mode', 'N/A')}` · "
+                        f"Battery: `{tel.get('battery_pct') if tel.get('battery_pct') is not None else 'N/A'}%` · "
+                        f"Sats: `{tel.get('satellites_visible') if tel.get('satellites_visible') is not None else 'N/A'}`"
+                    )
+
+            with st.expander("Register or edit custom drone hardware profile", icon=":material/add_circle:", expanded=False):
+                with st.form("custom_drone_profile_form", clear_on_submit=False):
+                    f1, f2, f3 = st.columns(3)
+                    cd_id = f1.text_input("Drone ID (unique)", value="CUSTOM_UAV_01")
+                    cd_name = f2.text_input("Display Name", value="Custom Inspection Quad")
+                    cd_mfg = f3.text_input("Manufacturer", value="Custom / Lab Build")
+
+                    f4, f5, f6 = st.columns(3)
+                    cd_model = f4.text_input("Airframe / Camera Model", value="Pixhawk 6C + Jetson Orin Nano")
+                    cd_proto = f5.selectbox("Protocol", ["mavlink_v2", "dji_wpml", "dji_exif_csv", "autel_kml", "http_json"])
+                    cd_exp = f6.selectbox("Default Export Format", ["qgc_plan", "dji_kmz", "kml", "waypoint_csv"])
+
+                    f7, f8, f9 = st.columns(3)
+                    cd_fl = f7.number_input("Focal length (mm)", min_value=1.0, max_value=200.0, value=6.0, step=0.1)
+                    cd_sw = f8.number_input("Sensor width (mm)", min_value=1.0, max_value=60.0, value=7.6, step=0.1)
+                    cd_sh = f9.number_input("Sensor height (mm)", min_value=1.0, max_value=60.0, value=5.7, step=0.1)
+
+                    f10, f11, f12 = st.columns(3)
+                    cd_w = int(f10.number_input("Image width (px)", min_value=320, max_value=16000, value=3840, step=16))
+                    cd_h = int(f11.number_input("Image height (px)", min_value=240, max_value=12000, value=2160, step=16))
+                    cd_vid = f12.selectbox("Video source", ["csi_gstreamer", "rtsp", "usb_uvc", "sd_card"])
+
+                    f13, f14, f15 = st.columns(3)
+                    cd_spd = f13.number_input("Max cruise speed (m/s)", min_value=1.0, max_value=30.0, value=12.0, step=0.5)
+                    cd_alt = f14.number_input("Max altitude AGL (m)", min_value=10.0, max_value=500.0, value=120.0, step=5.0)
+                    cd_min = int(f15.number_input("Flight endurance (min)", min_value=5, max_value=180, value=25, step=1))
+
+                    f16, f17, f18 = st.columns(3)
+                    cd_gabs = f16.checkbox("Absolute compass gimbal yaw", value=False)
+                    cd_rtk = f17.checkbox("RTK GNSS equipped", value=False)
+                    cd_ir = f18.checkbox("Thermal payload (metadata only)", value=False)
+
+                    cd_ep = st.text_input("Default telemetry endpoint", value="/dev/ttyTHS1")
+                    cd_notes = st.text_input("Notes", value="Registered via Settings")
+
+                    if st.form_submit_button("Save drone profile to SQLite", type="primary", width="stretch"):
+                        try:
+                            saved = MDB.upsert_drone_profile(
+                                cd_id,
+                                name=cd_name,
+                                model=cd_model,
+                                manufacturer=cd_mfg,
+                                protocol=cd_proto,
+                                export_format=cd_exp,
+                                video_source=cd_vid,
+                                focal_length_mm=cd_fl,
+                                sensor_width_mm=cd_sw,
+                                sensor_height_mm=cd_sh,
+                                image_w=cd_w,
+                                image_h=cd_h,
+                                gimbal_yaw_is_absolute=cd_gabs,
+                                max_speed_mps=cd_spd,
+                                max_alt_m=cd_alt,
+                                max_flight_time_min=cd_min,
+                                has_rtk=cd_rtk,
+                                has_thermal=cd_ir,
+                                default_endpoint=cd_ep,
+                                notes=cd_notes,
+                            )
+                            st.success(f"Saved drone profile `{saved['drone_id']}` ({saved['name']}).")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Could not save drone profile: {exc}")
+
     # ----------------------------------------------------------------------- #
     # 3. AI Configuration (YOLO26n & Module B Tracking Thresholds)
     # ----------------------------------------------------------------------- #

@@ -1,5 +1,5 @@
 {
-  "generated_at": 1797429566.8819249,
+  "generated_at": 1797315387.4573073,
   "mission_id": "REAL_001",
   "tracker": {
     "mode": "batch",
@@ -120,7 +120,7 @@
     640
   ],
   "image_size_source": "configured by operator",
-  "telemetry_source": "/mnt/Games/Games/Kuiz/Workshop/Workshop2/WORKSHOP-II/module_c/data/2_drone_telemetry_per_frame.csv",
+  "telemetry_source": "C:\\Users\\ASUS\\Documents\\AI sem 5\\WORKSHOP II\\WORKSHOP-II-main\\WORKSHOP-II-main\\module_c\\data\\2_drone_telemetry_per_frame.csv",
   "telemetry_frames_paired": [
     0,
     6,

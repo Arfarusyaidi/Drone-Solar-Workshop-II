@@ -121,3 +121,20 @@ Port = 14550
 ```
 
 Then run `jetson_edge_runner.py` against the local `mavlink-router` UDP endpoint (`--mavlink udp:127.0.0.1:14550`)—the exact same command you already validated in Section 3!
+
+---
+
+## 5. Multi-Vendor Drone Hardware Profiles & Mission Exports (`module_c/drone_hal.py`)
+
+`Drone-Solar-Workshop-II` ships with **11 verified preloaded drone profiles** in `module_c/drone_hal.py` (synced to SQLite) plus a **Register Custom Drone** form in **Settings → Drone Configuration**, and exports missions in **4 universal formats** from **Plan Mission**:
+
+| Ecosystem | Preloaded Profiles | Native Protocol / Telemetry | Mission Export Format |
+|---|---|---|---|
+| **Open-Source MAVLink + Jetson** | `SCOUT_01`, `HOLYBRO_X500_SIYI_A8`, `HOLYBRO_X500_IMX477`, `PX4_GENERIC_MAVLINK` | MAVLink 2.0 (UART / USB / SiK / UDP) + Gimbal v2 (`GIMBAL_DEVICE_ATTITUDE_STATUS`) | **QGC `.plan`** |
+| **DJI Enterprise** | `DJI_M3E`, `DJI_M3T`, `DJI_M30T`, `DJI_M350_P1` | DJI Pilot 2 WPML + EXIF/`drone-dji:*` XMP ingest | **DJI WPML `.kmz`** |
+| **DJI Prosumer** | `DJI_AIR2S` | EXIF/XMP ingest | **Waypoint `.csv`** (Litchi / generic) |
+| **Autel Enterprise** | `AUTEL_EVO2_PRO` | Autel Explorer + EXIF ingest | **KML 2.2 `.kml`** |
+| **Parrot / NDAA** | `PARROT_ANAFI_USA` | MAVLink / RTSP / KML | **QGC `.plan`** or **`.kml`** |
+| **Custom Companion / ROS 2 / Cloud** | Register via **Settings → Drone Configuration** | `HttpTelemetryTransport` (`--http-telemetry <URL>`) or MAVLink 2.0 | Any of the 4 formats |
+
+*On the Jetson Orin Nano, pass `--profile <DRONE_ID>` to `pipeline/jetson_edge_runner.py` to auto-apply camera intrinsics and gimbal yaw frame conventions.*

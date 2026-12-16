@@ -3,7 +3,7 @@
   "site_name": "UTeM Solar Farm (Recorded Flight Site)",
   "drone_id": "SCOUT_01",
   "status": "READY",
-  "saved_at": "2026-12-16 21:59:26",
+  "saved_at": "2026-12-16 01:55:10",
   "mission": {
     "mission_id": "REAL_001",
     "aoi": {
@@ -76,7 +76,7 @@
     "schema_version": "1.0",
     "mission_id": "REAL_001",
     "generated_by": "module_b_edge",
-    "generated_at": 1797429545.92319,
+    "generated_at": 1797357310.4180388,
     "coordinate_system": "WGS84 (EPSG:4326)",
     "conventions": {
       "heading": "degrees clockwise from true north",

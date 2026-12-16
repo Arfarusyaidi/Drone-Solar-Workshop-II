@@ -1,29 +1,12 @@
 {
   "mission_id": "REAL_001",
   "aoi": {
-    "target_lat": null,
-    "target_lon": null,
-    "area_width_m": null,
-    "area_length_m": null,
+    "target_lat": 2.313804175,
+    "target_lon": 102.31899981000001,
+    "area_width_m": 80.5,
+    "area_length_m": 108.9,
     "grid_heading_deg": 0.0,
-    "polygon": [
-      [
-        2.313355,
-        102.31845
-      ],
-      [
-        2.313355,
-        102.31955
-      ],
-      [
-        2.314255,
-        102.31955
-      ],
-      [
-        2.314255,
-        102.31845
-      ]
-    ]
+    "polygon": null
   },
   "survey": {
     "altitude_m": 12.0,

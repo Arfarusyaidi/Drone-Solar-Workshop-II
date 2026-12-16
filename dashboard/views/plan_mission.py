@@ -344,6 +344,15 @@ def render_plan_mission_page(
                     st.session_state["mc_gimbal_yaw_abs"] = bool(d_obj["gimbal_yaw_is_absolute"])
                 st.rerun()
 
+            sel_d_obj = next((d for d in drones if d["drone_id"] == sel_drone), None)
+            if sel_d_obj:
+                st.caption(
+                    f"Protocol: `{sel_d_obj.get('protocol', 'mavlink_v2')}` · "
+                    f"Native export: `{sel_d_obj.get('export_format', 'qgc_plan')}` · "
+                    f"Sensor: `{sel_d_obj.get('sensor_width_mm')}×{sel_d_obj.get('sensor_height_mm')} mm` · "
+                    f"RTK: **{'Yes' if sel_d_obj.get('has_rtk') else 'No'}**"
+                )
+
             st.text_input("Mission name / ID", key="mc_mission_id", persist_state="session")
             alt_mode = st.segmented_control(
                 "Altitude mode", [MC.ALT_FIXED, MC.ALT_GSD], key="mc_alt_mode", persist_state="session"
@@ -502,30 +511,114 @@ def render_plan_mission_page(
                     if op3.button("Return to Home", icon=":material/home:", width="stretch", key="plan_rth_btn"):
                         _confirm_mission_action_dialog("rth", plan_res, on_real_updated)
 
+                    # Module C — Opt-in 3D Reactive Obstacle Avoidance Preview
+                    with st.expander("Module C: 3D Reactive Obstacle Avoidance Preview", icon=":material/alt_route:", expanded=False):
+                        rz_list = st.session_state.get("plan_restricted_zones", [])
+                        inv_demo = st.checkbox(
+                            "Demo mode: also treat detected inventory polygons as vertical obstacles",
+                            value=False,
+                            help="By default, avoidance routes around drawn restricted no-fly zones only (solar panels are flown over).",
+                            key="plan_avoidance_inv_demo",
+                        )
+                        if st.button(
+                            "Run 3D Avoidance Preview",
+                            icon=":material/route:",
+                            width="stretch",
+                            key="plan_run_avoidance_btn",
+                        ):
+                            sim_res = MPA.run_avoidance_preview(
+                                plan_res["mission"],
+                                st.session_state.get("planned_waypoints", plan_res["waypoints"]),
+                                restricted_zones=rz_list,
+                                include_inventory_demo=inv_demo,
+                                export_outputs=True,
+                            )
+                            st.session_state["plan_avoidance_sim"] = sim_res
+                            if sim_res.get("ok"):
+                                st.toast(
+                                    f"3D avoidance preview complete: {len(sim_res.get('detour_history', []))} detour(s), "
+                                    f"{len(sim_res.get('telemetry_rows', []))} steps."
+                                )
+                            else:
+                                st.warning(f"3D avoidance preview did not complete: {sim_res.get('error', 'unknown')}")
+
+                        sim_prev = st.session_state.get("plan_avoidance_sim")
+                        if isinstance(sim_prev, dict) and sim_prev.get("ok"):
+                            st.caption(
+                                f"Obstacles evaluated: **{sim_prev.get('obstacle_count', 0)}** · "
+                                f"Detours triggered: **{len(sim_prev.get('detour_history', []))}** · "
+                                f"Bypass points: **{len(sim_prev.get('detour_waypoints_ll', []))}** · "
+                                f"Sim steps: **{len(sim_prev.get('telemetry_rows', []))}** · "
+                                f"Altitude: **{sim_prev.get('resolved_altitude_m', 0):.1f} m AGL**"
+                            )
+                            st.caption("Simulated telemetry saved to `outputs/sim_3d_telemetry_per_frame.csv` — toggle it in **Mission History → Module C**.")
+
                     if not drone_connected:
                         st.caption(
                             "Autopilot status: **Disconnected** — Start runs Module A → B pipeline; "
                             "export `.plan` below to upload to a Module C flight controller."
                         )
 
-                    # Export buttons
+                    # Export buttons — Universal multi-vendor mission formats
+                    mid_str = str(plan_res["mission"]["mission_id"])
+                    wps_export = st.session_state.get("planned_waypoints", [])
+                    spd_export = float(st.session_state.get("mc_speed_mps", 3.0))
+                    rz_export = st.session_state.get("plan_restricted_zones", [])
                     qgc = MPA.export_qgc_plan(
-                        str(plan_res["mission"]["mission_id"]),
-                        st.session_state.get("planned_waypoints", []),
-                        speed_mps=float(st.session_state.get("mc_speed_mps", 3.0)),
-                        restricted_zones=st.session_state.get("plan_restricted_zones", []),
+                        mid_str,
+                        wps_export,
+                        speed_mps=spd_export,
+                        restricted_zones=rz_export,
                     )
+                    dji_kmz = MPA.export_dji_wpml_kmz(
+                        mid_str,
+                        wps_export,
+                        speed_mps=spd_export,
+                        drone_model="M3E",
+                    )
+                    kml_txt = MPA.export_kml_plan(mid_str, wps_export, restricted_zones=rz_export)
+                    csv_txt = MPA.export_waypoint_csv(wps_export, speed_mps=spd_export)
+
                     ex1, ex2, ex3 = st.columns(3)
                     ex1.download_button(
-                        "Export .plan",
+                        "QGC .plan",
                         icon=":material/download:",
                         data=json.dumps(qgc, indent=2).encode("utf-8"),
-                        file_name=f"{plan_res['mission']['mission_id']}.plan",
+                        file_name=f"{mid_str}.plan",
                         mime="application/json",
                         width="stretch",
                         key="plan_dl_qgc_btn",
                     )
                     ex2.download_button(
+                        "DJI .kmz",
+                        icon=":material/flight:",
+                        data=dji_kmz,
+                        file_name=f"{mid_str}_dji_wpml.kmz",
+                        mime="application/vnd.google-earth.kmz",
+                        width="stretch",
+                        key="plan_dl_dji_kmz_btn",
+                    )
+                    ex3.download_button(
+                        "Autel / GIS .kml",
+                        icon=":material/map:",
+                        data=kml_txt.encode("utf-8"),
+                        file_name=f"{mid_str}.kml",
+                        mime="application/vnd.google-earth.kml+xml",
+                        width="stretch",
+                        key="plan_dl_kml_btn",
+                    )
+
+                    ex4, ex5, ex6 = st.columns(3)
+                    ex4.download_button(
+                        "Waypoints .csv",
+                        icon=":material/table_view:",
+                        data=csv_txt.encode("utf-8"),
+                        file_name=f"{mid_str}_waypoints.csv",
+                        mime="text/csv",
+                        width="stretch",
+                        key="plan_dl_csv_btn",
+                    )
+                    ex5.download_button(
                         "mission.json",
                         icon=":material/description:",
                         data=json.dumps(plan_res["mission"], indent=2).encode("utf-8"),
@@ -534,7 +627,7 @@ def render_plan_mission_page(
                         width="stretch",
                         key="plan_dl_mission_btn",
                     )
-                    ex3.download_button(
+                    ex6.download_button(
                         "constraints",
                         icon=":material/tune:",
                         data=json.dumps(plan_res["constraints"], indent=2).encode("utf-8"),

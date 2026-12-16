@@ -15,13 +15,18 @@ __pycache__/
 # Re-generate anytime via: python pipeline/large_dataset_benchmark.py
 outputs/datasets/
 
-# Runtime logs, DB backups, WAL lock files, and generated PDF reports
+# Runtime logs, DB backups, WAL lock files, simulation exports, and generated PDF reports
 outputs/logs/
 outputs/backups/
 outputs/reports/*.pdf
 outputs/*.db-wal
 outputs/*.db-shm
+outputs/sim_3d_*.csv
+outputs/sim_3d_*.json
 .streamlit/secrets.toml
+
+# External autopilot source clones (never commit nested git repos)
+module_c/PX4-Autopilot/
 
 # OS / Environment
 .DS_Store
