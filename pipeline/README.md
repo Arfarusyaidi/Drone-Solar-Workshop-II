@@ -9,7 +9,9 @@ Standalone CLI and Python orchestrators wiring **Module A** (`module_a/`), **Mod
 | File | Environment | Purpose |
 |---|---|---|
 | [`run_current_pipeline.py`](run_current_pipeline.py) | Ground station / PC / Dashboard backend | Runs batch detection results (`module_a_all_results.json`) OR real aerial image paths (`--images`) through `module_a` + `module_b`, enforces AOI/gimbal pre-gates, and exports GeoJSON, `geo_state`, constraints, events, packets, mission config, and summary to `outputs/` |
-| [`jetson_edge_runner.py`](jetson_edge_runner.py) | NVIDIA Jetson companion computer | Headless onboard runner supporting TensorRT FP16 `.engine` export (`--export-tensorrt`), live camera capture (CSI/USB/RTSP/video), live MAVLink telemetry (`--mavlink /dev/ttyTHS1`), periodic checkpoints, and atomic GeoJSON snapshots |
+| [`jetson_edge_runner.py`](jetson_edge_runner.py) | NVIDIA Jetson companion computer | Headless onboard runner supporting TensorRT FP16 `.engine` export (`--export-tensorrt`), live camera capture (CSI/USB/RTSP/video), live MAVLink telemetry (`--mavlink /dev/ttyTHS1` or `udp:0.0.0.0:14550`), periodic checkpoints, and atomic GeoJSON snapshots |
+| [`mavlink_sim_bridge.py`](mavlink_sim_bridge.py) | Bench / Lab Simulator (PC or Jetson) | Replays recorded telemetry CSV as live MAVLink 2.0 UDP/Serial packets (`HEARTBEAT`, `GLOBAL_POSITION_INT`, `ATTITUDE`, `MOUNT_ORIENTATION`) to test `jetson_edge_runner.py --mavlink` without a physical drone |
+| [`gcs_sync_agent.py`](gcs_sync_agent.py) | Pure-stdlib Air-to-Ground Sync (Jetson ↔ GCS) | Lightweight HTTP snapshot server (`--serve`) & GCS poller (`--pull`) + pre-flight mission uploader (`--push-mission`) for syncing `outputs/` over Wi-Fi / 4G / IP dongle links |
 
 ---
 
