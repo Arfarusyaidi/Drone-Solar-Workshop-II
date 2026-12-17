@@ -149,6 +149,95 @@ def test_15_2_backend_db_lifecycle_reports_restricted_zones() -> None:
         csv_str = MPA.export_waypoint_csv(sample_wps, speed_mps=4.0)
         assert "latitude,longitude,altitude(m)" in csv_str and "TAKEOFF" in csv_str
 
+        # Live 1 Hz Telemetry Loopback Test (HTTP/JSON singleton -> health_service -> HUD payload -> safety gate)
+        import live_link_service as LLS
+        import threading as _threading
+        import time as _time
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from views.state_manager import build_hud_payload
+
+        class _MockDroneHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_GET(self):
+                body = json.dumps({
+                    "latitude": 2.313456,
+                    "longitude": 102.318567,
+                    "altitude_m": 24.5,
+                    "yaw": 135.0,
+                    "gimbal_pitch": -90.0,
+                    "battery_pct": 88.0,
+                    "flight_mode": "AUTO_SURVEY",
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockDroneHandler)
+        port = srv.server_address[1]
+        t_srv = _threading.Thread(target=srv.serve_forever, daemon=True)
+        t_srv.start()
+        try:
+            conn_res = LLS.connect_live_link("http_json", f"http://127.0.0.1:{port}/telemetry", live_commands_armed=False)
+            assert conn_res["ok"] is True, conn_res
+            snap = {}
+            for _ in range(25):
+                snap = LLS.get_live_snapshot()
+                if snap.get("connected") and snap.get("has_gps_fix"):
+                    break
+                _time.sleep(0.1)
+            assert snap.get("connected") is True and snap.get("has_gps_fix") is True, snap
+            assert abs(snap["telemetry"]["latitude"] - 2.313456) < 1e-6
+            assert snap["telemetry"]["battery_pct"] == 88.0
+            assert len(snap["track_lonlat"]) >= 1
+
+            # Health service must automatically report Connected (Live)
+            h_live = HS.collect_system_health()
+            assert "Connected" in h_live["components"]["Drone / GNSS Link"]["status"], h_live["components"]["Drone / GNSS Link"]
+            assert "Healthy" in h_live["components"]["Module C (Scanner & Telemetry)"]["status"]
+
+            # HUD payload must show LIVE DRONE badge and real 88% battery
+            hud_data = PA.load_pipeline_output(PA.REAL_OUTPUT_DIR)
+            hud_live = build_hud_payload(
+                mode="Real pipeline output",
+                tel_df=hud_data.tel_df,
+                current_tel=hud_data.tel_df.iloc[0],
+                row_pos=0,
+                view_frame=0,
+                min_frame=0,
+                max_frame=max(0, len(hud_data.tel_df) - 1),
+                t_now=0.0,
+                t_end=10.0,
+                progress_pct=0.0,
+                playing=False,
+                drone_connected=True,
+                route_dist={"completed_m": 0.0, "remaining_m": 0.0, "total_m": 0.0},
+                targets=[],
+                defect_cnt=0,
+                selected_target_id=None,
+                aoi_poly_latlon=[],
+                restricted_zones_latlon=[],
+                planned_waypoints=[],
+                live_snapshot=snap,
+            )
+            assert hud_live["mode_badge"]["label"] == "LIVE DRONE", hud_live["mode_badge"]
+            assert "88%" in hud_live["avionics"]["battery"], hud_live["avionics"]
+
+            # Double safety gate must refuse RTH/Pause while live_commands_armed=False
+            assert LLS.send_live_rth()[0] is False
+            assert LLS.send_live_pause()[0] is False
+        finally:
+            LLS.disconnect_live_link()
+            srv.shutdown()
+            srv.server_close()
+
+        # After disconnect, health must cleanly return to Offline
+        h_off = HS.collect_system_health()
+        assert "Offline" in h_off["components"]["Drone / GNSS Link"]["status"]
+
         # Site persistence & coordinate validation
         MDB.upsert_site("Test Array A", 2.201, 102.251, boundary=[[2.2, 102.25], [2.2, 102.251], [2.201, 102.251]], db_path=tdb)
         assert any(s["name"] == "Test Array A" for s in MDB.list_db_sites(tdb))

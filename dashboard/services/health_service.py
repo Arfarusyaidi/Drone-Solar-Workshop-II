@@ -16,6 +16,7 @@ from typing import Any, Dict
 
 import streamlit as st
 
+import live_link_service as LLS
 import mission_db as MDB
 import pipeline_adapter as PA
 
@@ -95,15 +96,30 @@ def collect_system_health() -> Dict[str, Any]:
         ),
     }
 
+    # Live link snapshot (Module C HAL)
+    live_snap = LLS.get_live_snapshot()
+    live_connected = bool(live_snap.get("connected", False))
+    live_active = bool(live_snap.get("active", False))
+    live_tel = live_snap.get("telemetry") or {}
+
     # 4. Module C — Area Scanner / Telemetry (Honest hardware status)
     tel_csv = MOD_C_DIR / "data" / "2_drone_telemetry_per_frame.csv"
-    mod_c = {
-        "status": "Degraded (Replay Only)" if tel_csv.is_file() else "Error",
-        "detail": (
-            "Telemetry viewer & recorded CSV operational; no live drone flight controller / MAVLink hardware connected."
-            if tel_csv.is_file() else "Recorded telemetry CSV missing in module_c/data/."
-        ),
-    }
+    if live_connected:
+        mod_c = {
+            "status": "Healthy (Live Link)",
+            "detail": (
+                f"Live {live_snap.get('protocol')} telemetry streaming on {live_snap.get('endpoint')} "
+                f"(mode={live_tel.get('flight_mode', 'ACTIVE')})."
+            ),
+        }
+    else:
+        mod_c = {
+            "status": "Degraded (Replay Only)" if tel_csv.is_file() else "Error",
+            "detail": (
+                "Telemetry viewer & recorded CSV operational; no live drone flight controller / MAVLink hardware connected."
+                if tel_csv.is_file() else "Recorded telemetry CSV missing in module_c/data/."
+            ),
+        }
 
     # 5. Module D — Plant & Inverter Backup Datasets
     present_backup = [f for f in BACKUP_FILES if (MOD_D_DIR / "data" / f).is_file() or (MOD_D_DIR / f).is_file()]
@@ -126,10 +142,32 @@ def collect_system_health() -> Dict[str, Any]:
     }
 
     # 7. Drone / GNSS Hardware Status (Honest)
-    drone_hw = {
-        "status": "Offline (Not Connected)",
-        "detail": "No live MAVLink/SDK link detected on Ground Station. Use jetson_edge_runner.py onboard for live MAVLink.",
-    }
+    if live_connected:
+        batt_str = f"{live_tel['battery_pct']:.0f}%" if live_tel.get("battery_pct") is not None else "N/A"
+        sats_str = str(live_tel["satellites_visible"]) if live_tel.get("satellites_visible") is not None else "N/A"
+        hb_str = f"{live_tel['heartbeat_age_s']:.1f}s" if live_tel.get("heartbeat_age_s") is not None else "0.0s"
+        gps_str = (
+            f"{live_tel['latitude']:.6f}, {live_tel['longitude']:.6f}"
+            if live_snap.get("has_gps_fix")
+            else "Waiting for GPS 3D Fix"
+        )
+        drone_hw = {
+            "status": f"Connected (Live {str(live_snap.get('protocol', 'MAVLink')).upper()})",
+            "detail": (
+                f"{live_snap.get('endpoint')} · Mode: {live_tel.get('flight_mode', 'ACTIVE')} · "
+                f"GPS: {gps_str} (sats={sats_str}) · Battery: {batt_str} · Heartbeat {hb_str} ago"
+            ),
+        }
+    elif live_active:
+        drone_hw = {
+            "status": "Connecting (Awaiting Heartbeat)",
+            "detail": f"Listening on {live_snap.get('endpoint')} ({live_snap.get('protocol')}); waiting for live drone heartbeat.",
+        }
+    else:
+        drone_hw = {
+            "status": "Offline (Not Connected)",
+            "detail": "No live MAVLink/SDK link detected on Ground Station. Connect in Settings → Drone Configuration or run jetson_edge_runner.py onboard.",
+        }
 
     # 8. Storage Capacity
     usage = shutil.disk_usage(ROOT)

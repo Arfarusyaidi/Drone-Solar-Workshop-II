@@ -178,28 +178,66 @@ def render_settings_page(
                 st.markdown("**:material/settings_input_antenna: Live drone hardware link & safety gate**")
                 st.caption(
                     "Connect any MAVLink 2.0 drone (Pixhawk/ArduPilot/PX4/Parrot/SIYI via USB, UART, SiK radio, or UDP) "
-                    "or an HTTP/JSON companion bridge. Flight commands remain locked until a real heartbeat is verified "
-                    "AND the operator explicitly enables live commands."
+                    "or an HTTP/JSON companion bridge. Live GPS/battery streams at 1 Hz on Mission Control once connected; "
+                    "flight commands stay locked until a real heartbeat is verified AND you enable the Safety Override."
                 )
-                l1, l2, l3 = st.columns([1.2, 2.0, 0.9])
+                import live_link_service as LLS
+
+                live_snap = LLS.get_live_snapshot()
+                detected_ports = LLS.list_detected_endpoints()
+
+                l1, l2, l3 = st.columns([1.1, 1.5, 0.9])
                 hal_proto = l1.selectbox(
                     "Link protocol",
                     options=["mavlink_v2", "http_json", "offline"],
                     index=0,
                     key="hal_link_protocol",
                 )
-                hal_endpoint = l2.text_input(
-                    "Endpoint (Serial / UDP / URL)",
-                    value=st.session_state.get("hal_link_endpoint", "udp:0.0.0.0:14550"),
-                    placeholder="udp:0.0.0.0:14550 or /dev/ttyTHS1 or COM4 or http://192.168.1.50:8765/telemetry",
-                    key="hal_link_endpoint",
+                picked_port = l2.selectbox(
+                    "Detected port / endpoint",
+                    options=["(Custom)"] + detected_ports,
+                    index=1 if detected_ports else 0,
+                    key="hal_detected_port_pick",
                 )
                 hal_baud = int(
                     l3.number_input("Baud", min_value=9600, max_value=1500000, value=57600, step=9600, key="hal_link_baud")
                 )
 
-                p1, p2 = st.columns([1.2, 2.2], vertical_alignment="center")
-                if p1.button("Probe / Test link", icon=":material/sensors:", width="stretch", key="hal_probe_btn"):
+                default_ep = (
+                    picked_port
+                    if picked_port != "(Custom)"
+                    else st.session_state.get("hal_link_endpoint", "udp:0.0.0.0:14550")
+                )
+                hal_endpoint = st.text_input(
+                    "Active endpoint (Serial / UDP / URL)",
+                    value=default_ep,
+                    placeholder="udp:0.0.0.0:14550 or /dev/ttyACM0 or /dev/ttyTHS1 or COM4",
+                    key="hal_link_endpoint_custom",
+                )
+
+                b1, b2, b3 = st.columns(3)
+                if b1.button("Connect Live Stream", type="primary", icon=":material/link:", width="stretch", key="hal_connect_btn"):
+                    res_conn = LLS.connect_live_link(
+                        hal_proto,
+                        hal_endpoint,
+                        baud=hal_baud,
+                        live_commands_armed=bool(st.session_state.get("pref_live_flight_commands_armed", False)),
+                    )
+                    (st.success if res_conn.get("ok") else st.error)(res_conn.get("detail", ""))
+                    st.rerun()
+
+                if b2.button(
+                    "Disconnect",
+                    icon=":material/link_off:",
+                    disabled=not live_snap.get("active"),
+                    width="stretch",
+                    key="hal_disconnect_btn",
+                ):
+                    LLS.disconnect_live_link()
+                    st.info("Live hardware link disconnected.")
+                    st.rerun()
+
+                if b3.button("Probe / Test link", icon=":material/sensors:", width="stretch", key="hal_probe_btn"):
                     import drone_hal as DH
 
                     probe_res = DH.probe_endpoint(hal_proto, hal_endpoint, baud=hal_baud, timeout_s=2.0)
@@ -209,22 +247,43 @@ def render_settings_page(
                     else:
                         st.info(probe_res["detail"])
 
-                p2.toggle(
+                t1, t2 = st.columns(2)
+                armed_toggle = t1.toggle(
                     "Enable live flight commands (Safety Override — Upload / Pause / RTH)",
-                    value=False,
+                    value=bool(live_snap.get("live_commands_armed", False)),
                     key="pref_live_flight_commands_armed",
                     help="Double safety gate: commands still require an active live MAVLink heartbeat.",
                 )
+                LLS.set_live_commands_armed(bool(armed_toggle))
+                t2.toggle(
+                    "Auto-refresh dashboard at 1 Hz while connected",
+                    value=True,
+                    key="hal_live_auto_refresh",
+                )
 
-                last_probe = st.session_state.get("hal_last_probe")
-                if isinstance(last_probe, dict) and last_probe.get("telemetry"):
-                    tel = last_probe["telemetry"]
-                    st.caption(
-                        f"Last probe: **{'Connected' if last_probe.get('connected') else 'Offline'}** · "
-                        f"Mode: `{tel.get('flight_mode', 'N/A')}` · "
-                        f"Battery: `{tel.get('battery_pct') if tel.get('battery_pct') is not None else 'N/A'}%` · "
+                if live_snap.get("active"):
+                    tel = live_snap.get("telemetry") or {}
+                    status_lbl = "CONNECTED (LIVE)" if live_snap.get("connected") else "LISTENING (AWAITING HEARTBEAT)"
+                    gps_txt = (
+                        f"{tel['latitude']:.6f}, {tel['longitude']:.6f} ({tel.get('altitude_m', 0):.1f}m AGL)"
+                        if live_snap.get("has_gps_fix")
+                        else "Waiting for 3D GPS fix"
+                    )
+                    st.info(
+                        f"**{status_lbl}** on `{live_snap.get('endpoint')}` · Mode: `{tel.get('flight_mode', 'N/A')}` · "
+                        f"GPS: `{gps_txt}` · Battery: `{tel.get('battery_pct') if tel.get('battery_pct') is not None else 'N/A'}%` · "
                         f"Sats: `{tel.get('satellites_visible') if tel.get('satellites_visible') is not None else 'N/A'}`"
                     )
+                else:
+                    last_probe = st.session_state.get("hal_last_probe")
+                    if isinstance(last_probe, dict) and last_probe.get("telemetry"):
+                        tel = last_probe["telemetry"]
+                        st.caption(
+                            f"Last probe: **{'Connected' if last_probe.get('connected') else 'Offline'}** · "
+                            f"Mode: `{tel.get('flight_mode', 'N/A')}` · "
+                            f"Battery: `{tel.get('battery_pct') if tel.get('battery_pct') is not None else 'N/A'}%` · "
+                            f"Sats: `{tel.get('satellites_visible') if tel.get('satellites_visible') is not None else 'N/A'}`"
+                        )
 
             with st.expander("Register or edit custom drone hardware profile", icon=":material/add_circle:", expanded=False):
                 with st.form("custom_drone_profile_form", clear_on_submit=False):

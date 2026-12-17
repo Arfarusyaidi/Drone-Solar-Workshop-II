@@ -45,6 +45,8 @@ for _p in (
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+import health_service as HS
+import live_link_service as LLS
 import mission_control_view as MC
 import mission_db as MDB
 import module_a_pipeline as mod_a
@@ -284,6 +286,11 @@ else:
     latest_drone_pos = None
 
 # Expose lightweight read-only operational context in session_state for cross-page access
+live_snap = LLS.get_live_snapshot()
+if live_snap.get("active"):
+    # Refresh health immediately when a live drone link is active so badges stay real-time
+    health = HS.collect_system_health()
+
 mission_id = str((geo_state or {}).get("mission_id") or st.session_state.get("mc_mission_id") or "REAL_001")
 playing = bool(st.session_state.get("playing", False))
 mission_status = (
@@ -292,7 +299,33 @@ mission_status = (
     else ("Playing" if playing else ("Completed" if view_frame >= max_frame and max_frame > min_frame else "Ready"))
 )
 drone_comp_status = str(((health.get("components") or {}).get("Drone / GNSS Link") or {}).get("status", "Offline"))
-drone_connected = "connected" in drone_comp_status.lower() or "online" in drone_comp_status.lower()
+drone_connected = bool(live_snap.get("connected")) or (
+    "connected" in drone_comp_status.lower() or "online" in drone_comp_status.lower()
+)
+
+# When a real live drone link has a valid GPS fix, override active drone telemetry & location honestly
+if live_snap.get("connected") and live_snap.get("has_gps_fix"):
+    lt = live_snap.get("telemetry") or {}
+    live_lat = float(lt["latitude"])
+    live_lon = float(lt["longitude"])
+    live_alt = float(lt["altitude_m"]) if lt.get("altitude_m") is not None else 0.0
+    live_yaw = float(lt.get("yaw", 0.0))
+    live_gpitch = float(lt.get("gimbal_pitch", -90.0))
+    if not current_tel.empty:
+        current_tel = current_tel.copy()
+        current_tel["Telemetry_Lat"] = live_lat
+        current_tel["Telemetry_Lon"] = live_lon
+        current_tel["Telemetry_Alt_AGL_m"] = live_alt
+        current_tel["Drone_Yaw_deg"] = live_yaw
+        current_tel["Gimbal_Pitch_deg"] = live_gpitch
+    latest_drone_pos = {
+        "lat": live_lat,
+        "lon": live_lon,
+        "alt": live_alt,
+        "yaw": live_yaw,
+    }
+    mission_status = f"LIVE ({lt.get('flight_mode', 'CONNECTED')})"
+    source_badge, source_color = "LIVE DRONE", "green"
 
 alerts = build_operational_alerts(
     mode=mode,
@@ -312,6 +345,8 @@ st.session_state["_ctx_route_distances"] = route_distances
 st.session_state["_ctx_last_updated"] = last_updated
 st.session_state["_ctx_drone_connected"] = drone_connected
 st.session_state["_ctx_latest_drone_pos"] = latest_drone_pos
+st.session_state["_ctx_live_snapshot"] = live_snap
+st.session_state["_ctx_live_commands_armed"] = bool(live_snap.get("live_commands_armed", False))
 
 # --------------------------------------------------------------------------- #
 # Global Application Header (consistent across every page)
@@ -501,3 +536,18 @@ if data_ready and page == PAGE_CONTROL and st.session_state.get("playing"):
             st.rerun(scope="app")
 
     _replay_autoplay_ticker()
+
+# --------------------------------------------------------------------------- #
+# Non-blocking Live Drone Telemetry 1 Hz Ticker (active ONLY when link is open)
+# --------------------------------------------------------------------------- #
+if live_snap.get("active") and st.session_state.get("hal_live_auto_refresh", True) and not st.session_state.get("playing"):
+    @st.fragment(run_every=1.0)
+    def _live_telemetry_ticker() -> None:
+        if st.session_state.pop("_live_tick_skip_first", False):
+            return
+        snap_now = LLS.get_live_snapshot()
+        if snap_now.get("active"):
+            st.session_state["_live_tick_skip_first"] = True
+            st.rerun(scope="app")
+
+    _live_telemetry_ticker()

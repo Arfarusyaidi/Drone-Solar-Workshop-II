@@ -9,6 +9,7 @@ import streamlit as st
 
 import asset_service as AS
 import geo_map_component as GMAP
+import live_link_service as LLS
 import mission_db as MDB
 import tactical_hud_component as THUD
 from views.design_system import active_theme_type
@@ -237,7 +238,9 @@ def _render_target_inspector(
 
 
 def _render_hardware_controls(drone_connected: bool) -> None:
-    """Lazy-expanded Module C hardware flight controls (locked until live autopilot connects)."""
+    """Lazy-expanded Module C hardware flight controls (double-gated: heartbeat + safety override)."""
+    live_armed = bool(st.session_state.get("_ctx_live_commands_armed", False))
+    can_cmd = bool(drone_connected and live_armed)
     exp_fc = st.expander(
         "Hardware flight controls (Module C)",
         expanded=False,
@@ -246,28 +249,45 @@ def _render_hardware_controls(drone_connected: bool) -> None:
     )
     if exp_fc.open:
         with exp_fc:
-            st.info(
-                "No live drone autopilot is connected. Replay controls drive recorded/pipeline data; "
-                "hardware flight commands stay locked until a Module C flight controller link is active.",
-                icon=":material/info:",
-            )
+            if not drone_connected:
+                st.info(
+                    "No live drone autopilot is connected. Connect in **Settings → Drone Configuration** "
+                    "to stream live telemetry or unlock hardware controls.",
+                    icon=":material/info:",
+                )
+            elif not live_armed:
+                st.warning(
+                    "Live telemetry connected in **read-only mode**. Enable **Live Flight Commands (Safety Override)** "
+                    "in **Settings → Drone Configuration** to unlock Pause / RTH.",
+                    icon=":material/lock:",
+                )
+            else:
+                st.success(
+                    "Live hardware link connected and flight commands ARMED. Commands transmit immediately to autopilot.",
+                    icon=":material/verified:",
+                )
+
             fc1, fc2 = st.columns(2)
-            fc1.button(
+            if fc1.button(
                 "Return to Home",
                 icon=":material/home:",
-                disabled=not drone_connected,
+                disabled=not can_cmd,
                 width="stretch",
-                help="Requires connected Module C autopilot",
-                key="ctrl_rth_disabled",
-            )
-            fc2.button(
-                "Abort mission",
-                icon=":material/emergency_home:",
-                disabled=not drone_connected,
+                help="Requires live heartbeat AND Safety Override armed in Settings",
+                key="ctrl_rth_live_btn",
+            ):
+                ok, msg = LLS.send_live_rth()
+                (st.success if ok else st.error)(msg)
+            if fc2.button(
+                "Pause / Hold",
+                icon=":material/pause_circle:",
+                disabled=not can_cmd,
                 width="stretch",
-                help="Requires connected Module C autopilot",
-                key="ctrl_abort_disabled",
-            )
+                help="Requires live heartbeat AND Safety Override armed in Settings",
+                key="ctrl_pause_live_btn",
+            ):
+                ok, msg = LLS.send_live_pause()
+                (st.success if ok else st.error)(msg)
 
 
 def render_mission_control_page(
@@ -394,8 +414,9 @@ def render_mission_control_page(
             exaggeration=float(st.session_state.get("hud_terrain_exaggeration", 1.3)),
             default_layer=default_layer,
             default_zoom=default_zoom,
-            follow_drone=follow_drone,
+            follow_drone=follow_drone or bool((st.session_state.get("_ctx_live_snapshot") or {}).get("has_gps_fix")),
             source_badge=source_badge,
+            live_snapshot=st.session_state.get("_ctx_live_snapshot"),
         )
 
         def _cb_target_select() -> None:
@@ -580,17 +601,35 @@ def render_mission_control_page(
         # 1. Drone Telemetry Panel
         with st.container(border=True):
             st.markdown("**:material/sensors: Drone telemetry**")
-            gps_quality = "Recorded WGS84" if real else "Simulated WGS84"
-            flight_mode = (
-                "Recorded Survey Replay"
-                if (real and mode == "Real pipeline output")
-                else ("Live Image Inference" if real else "Simulated CSV Replay")
-            )
+            live_snap = st.session_state.get("_ctx_live_snapshot") or {}
+            live_tel = (live_snap.get("telemetry") or {}) if live_snap.get("connected") else {}
+            if live_snap.get("connected"):
+                sats = live_tel.get("satellites_visible")
+                fix = live_tel.get("gps_fix_type")
+                if live_snap.get("has_gps_fix"):
+                    fix_lbl = "RTK Fixed" if fix == 6 else ("RTK Float" if fix == 5 else "3D GPS Fix")
+                    gps_quality = f"{fix_lbl} ({sats} sats)" if sats is not None else fix_lbl
+                else:
+                    gps_quality = f"Waiting GPS ({sats or 0} sats)"
+                flight_mode = f"LIVE: {live_tel.get('flight_mode', 'CONNECTED')}"
+                batt_val = (
+                    f"{float(live_tel['battery_pct']):.0f}%"
+                    if live_tel.get("battery_pct") is not None
+                    else "Not reported"
+                )
+            else:
+                gps_quality = "Recorded WGS84" if real else "Simulated WGS84"
+                flight_mode = (
+                    "Recorded Survey Replay"
+                    if (real and mode == "Real pipeline output")
+                    else ("Live Image Inference" if real else "Simulated CSV Replay")
+                )
+                batt_val = "Not available"
             with st.grid(2, gap="small"):
                 st.metric("Altitude AGL", f"{float(current_tel['Telemetry_Alt_AGL_m']):.1f} m", border=True)
                 st.metric("Ground speed", f"{speed_mps:.1f} m/s", border=True)
                 st.metric("Heading (yaw)", f"{float(current_tel['Drone_Yaw_deg']):.0f}°", border=True)
-                st.metric("Battery", "Not available", border=True)
+                st.metric("Battery", batt_val, border=True)
                 st.metric("GPS quality", gps_quality, border=True)
                 st.metric("Gimbal pitch", f"{float(current_tel['Gimbal_Pitch_deg']):.0f}°", border=True)
 

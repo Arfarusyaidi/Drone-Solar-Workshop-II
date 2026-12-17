@@ -556,8 +556,22 @@ def render_plan_mission_page(
                     if not drone_connected:
                         st.caption(
                             "Autopilot status: **Disconnected** — Start runs Module A → B pipeline; "
-                            "export `.plan` below to upload to a Module C flight controller."
+                            "export `.plan`/`.kmz`/`.kml`/`.csv` below or connect a live link in **Settings → Drone Configuration**."
                         )
+                    else:
+                        live_armed_plan = bool(st.session_state.get("_ctx_live_commands_armed", False))
+                        if st.button(
+                            "Upload Waypoints to Live Drone (MAVLink)",
+                            icon=":material/cloud_upload:",
+                            disabled=not (rz_ok and live_armed_plan and bool(st.session_state.get("planned_waypoints"))),
+                            width="stretch",
+                            help="Requires safe restricted-zone check, live heartbeat, AND Safety Override armed in Settings.",
+                            key="plan_upload_live_mavlink_btn",
+                        ):
+                            import live_link_service as LLS
+
+                            up_ok, up_msg = LLS.upload_live_mission(st.session_state.get("planned_waypoints", []))
+                            (st.success if up_ok else st.error)(up_msg)
 
                     # Export buttons — Universal multi-vendor mission formats
                     mid_str = str(plan_res["mission"]["mission_id"])

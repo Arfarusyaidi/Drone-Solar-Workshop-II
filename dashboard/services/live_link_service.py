@@ -1,0 +1,247 @@
+"""
+live_link_service.py - Persistent Live Drone Link Singleton for GCS Dashboard
+=============================================================================
+Maintains a process-wide thread-safe `module_c/drone_hal.py` transport so
+Streamlit reruns and page switches never drop or duplicate serial/UDP sockets.
+
+Features
+  - Auto-detects serial/USB/UART/SiK dongle ports on Linux/Jetson & Windows.
+  - Records a bounded rolling live GPS track (`deque(maxlen=1500)`).
+  - Enforces the double safety gate (`is_connected()` AND `live_commands_armed=True`)
+    for `upload_live_mission()`, `send_live_pause()`, and `send_live_rth()`.
+  - Zero background threads or overhead when disconnected.
+"""
+
+from __future__ import annotations
+
+import glob
+import math
+import sys
+import threading
+import time
+from collections import deque
+from pathlib import Path
+from typing import Any, Deque, Dict, List, Mapping, Optional, Sequence, Tuple
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+MOD_C_DIR = ROOT / "module_c"
+if MOD_C_DIR.is_dir() and str(MOD_C_DIR) not in sys.path:
+    sys.path.insert(0, str(MOD_C_DIR))
+
+import drone_hal as DH  # noqa: E402
+
+
+class _LiveLinkManager:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._transport: Optional[DH.DroneTransport] = None
+        self._protocol: str = "offline"
+        self._endpoint: str = ""
+        self._baud: int = 57600
+        self._live_commands_armed: bool = False
+        self._connected_since: float = 0.0
+        self._last_error: str = ""
+        self._track: Deque[Tuple[float, float, float]] = deque(maxlen=1500)  # (lon, lat, alt)
+
+    def _close_locked(self) -> None:
+        if self._transport is not None:
+            try:
+                self._transport.close()
+            except Exception:
+                pass
+            self._transport = None
+        self._protocol = "offline"
+        self._endpoint = ""
+        self._connected_since = 0.0
+        self._track.clear()
+
+    def connect(
+        self,
+        protocol: str,
+        endpoint: str,
+        *,
+        baud: int = 57600,
+        live_commands_armed: bool = False,
+    ) -> Dict[str, Any]:
+        proto = str(protocol or "").strip().lower()
+        ep = str(endpoint or "").strip()
+        if not ep or proto == "offline":
+            self.disconnect()
+            return {"ok": False, "detail": "Link set to offline."}
+
+        with self._lock:
+            self._close_locked()
+            self._live_commands_armed = bool(live_commands_armed)
+            try:
+                if proto in ("mavlink", "mavlink_v2"):
+                    tr: DH.DroneTransport = DH.MavlinkTransport(
+                        ep, baud=int(baud), live_commands_armed=self._live_commands_armed, auto_start=True
+                    )
+                elif proto in ("http", "http_json"):
+                    tr = DH.HttpTelemetryTransport(
+                        ep, poll_interval_s=0.5, timeout_s=2.0, live_commands_armed=self._live_commands_armed, auto_start=True
+                    )
+                else:
+                    self._last_error = f"Unsupported live link protocol: {protocol}"
+                    return {"ok": False, "detail": self._last_error}
+            except Exception as exc:
+                self._last_error = f"Failed to open {proto} link on {ep}: {exc}"
+                return {"ok": False, "detail": self._last_error}
+
+            self._transport = tr
+            self._protocol = proto
+            self._endpoint = ep
+            self._baud = int(baud)
+            self._connected_since = time.time()
+            self._last_error = ""
+            return {"ok": True, "detail": f"Listening on {ep} ({proto}) — waiting for live drone heartbeat..."}
+
+    def disconnect(self) -> None:
+        with self._lock:
+            self._close_locked()
+            self._live_commands_armed = False
+            self._last_error = ""
+
+    def set_live_commands_armed(self, armed: bool) -> None:
+        with self._lock:
+            self._live_commands_armed = bool(armed)
+            if self._transport is not None:
+                self._transport.live_commands_armed = self._live_commands_armed
+
+    def snapshot(self) -> Dict[str, Any]:
+        with self._lock:
+            tr = self._transport
+            proto = self._protocol
+            ep = self._endpoint
+            baud = self._baud
+            armed = self._live_commands_armed
+            last_err = self._last_error
+            if tr is None:
+                return {
+                    "active": False,
+                    "connected": False,
+                    "protocol": "offline",
+                    "endpoint": "",
+                    "baud": baud,
+                    "live_commands_armed": False,
+                    "has_gps_fix": False,
+                    "telemetry": {},
+                    "track_lonlat": [],
+                    "last_error": last_err,
+                }
+
+            tel = tr.latest_telemetry()
+            summary = tel.to_summary_dict()
+            connected = bool(summary.get("connected", False))
+
+            lat = summary.get("latitude")
+            lon = summary.get("longitude")
+            alt = summary.get("altitude_m")
+            has_gps = (
+                lat is not None
+                and lon is not None
+                and math.isfinite(float(lat))
+                and math.isfinite(float(lon))
+                and (abs(float(lat)) > 1e-5 or abs(float(lon)) > 1e-5)
+            )
+            if connected and has_gps:
+                pt = (float(lon), float(lat), float(alt) if alt is not None else 0.0)
+                if not self._track or (
+                    abs(self._track[-1][0] - pt[0]) > 1e-7 or abs(self._track[-1][1] - pt[1]) > 1e-7
+                ):
+                    self._track.append(pt)
+
+            return {
+                "active": True,
+                "connected": connected,
+                "protocol": proto,
+                "endpoint": ep,
+                "baud": baud,
+                "live_commands_armed": armed,
+                "has_gps_fix": has_gps,
+                "telemetry": summary,
+                "track_lonlat": [[p[0], p[1]] for p in self._track],
+                "last_error": last_err,
+            }
+
+    def send_pause(self) -> Tuple[bool, str]:
+        with self._lock:
+            if self._transport is None:
+                return False, "No live drone transport connected."
+            self._transport.live_commands_armed = self._live_commands_armed
+            return self._transport.send_pause()
+
+    def send_rth(self) -> Tuple[bool, str]:
+        with self._lock:
+            if self._transport is None:
+                return False, "No live drone transport connected."
+            self._transport.live_commands_armed = self._live_commands_armed
+            return self._transport.send_rth()
+
+    def upload_mission(self, waypoints: Sequence[Mapping[str, Any]]) -> Tuple[bool, str]:
+        with self._lock:
+            if self._transport is None:
+                return False, "No live drone transport connected."
+            self._transport.live_commands_armed = self._live_commands_armed
+            return self._transport.upload_mission(waypoints)
+
+
+_MANAGER = _LiveLinkManager()
+
+
+def list_detected_endpoints() -> List[str]:
+    """Discover connected USB/UART/SiK serial ports on Linux/Jetson or Windows + standard UDP endpoint."""
+    found: List[str] = []
+    try:
+        from serial.tools import list_ports
+
+        for p in list_ports.comports():
+            if p.device and p.device not in found:
+                found.append(str(p.device))
+    except Exception:
+        pass
+
+    # Linux / Jetson fallback globs (works even without pyserial installed)
+    for pattern in ("/dev/ttyACM*", "/dev/ttyUSB*", "/dev/ttyTHS*"):
+        for dev in sorted(glob.glob(pattern)):
+            if dev not in found:
+                found.append(dev)
+
+    for default_ep in ("udp:0.0.0.0:14550", "http://127.0.0.1:8765/telemetry"):
+        if default_ep not in found:
+            found.append(default_ep)
+    return found
+
+
+def connect_live_link(
+    protocol: str,
+    endpoint: str,
+    *,
+    baud: int = 57600,
+    live_commands_armed: bool = False,
+) -> Dict[str, Any]:
+    return _MANAGER.connect(protocol, endpoint, baud=baud, live_commands_armed=live_commands_armed)
+
+
+def disconnect_live_link() -> None:
+    _MANAGER.disconnect()
+
+
+def set_live_commands_armed(armed: bool) -> None:
+    _MANAGER.set_live_commands_armed(armed)
+
+
+def get_live_snapshot() -> Dict[str, Any]:
+    return _MANAGER.snapshot()
+
+
+def send_live_pause() -> Tuple[bool, str]:
+    return _MANAGER.send_pause()
+
+
+def send_live_rth() -> Tuple[bool, str]:
+    return _MANAGER.send_rth()
+
+
+def upload_live_mission(waypoints: Sequence[Mapping[str, Any]]) -> Tuple[bool, str]:
+    return _MANAGER.upload_mission(waypoints)

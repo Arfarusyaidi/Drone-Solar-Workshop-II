@@ -441,10 +441,15 @@ def build_hud_payload(
     default_zoom: int = 19,
     follow_drone: bool = False,
     source_badge: Optional[str] = None,
+    live_snapshot: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Assemble the complete, honest JSON payload for the 3D Tactical UAV HUD component."""
-    is_sim = mode == MODE_LEGACY
-    if is_sim:
+    is_live_hw = bool(drone_connected and isinstance(live_snapshot, Mapping) and live_snapshot.get("connected"))
+    live_tel = (live_snapshot.get("telemetry") or {}) if is_live_hw else {}
+    is_sim = (mode == MODE_LEGACY) and not is_live_hw
+    if is_live_hw:
+        mode_badge = {"label": "LIVE DRONE", "tone": "green"}
+    elif is_sim:
         mode_badge = {"label": "SIMULATION", "tone": "orange"}
     elif source_badge == "SYNTHETIC BENCHMARK":
         mode_badge = {"label": "SYNTHETIC BENCHMARK", "tone": "orange"}
@@ -463,14 +468,18 @@ def build_hud_payload(
 
     completed_sub = tel_df[tel_df["Frame_Index"] <= view_frame] if not tel_df.empty else tel_df
     remaining_sub = tel_df[tel_df["Frame_Index"] >= view_frame] if not tel_df.empty else tel_df
-    completed_path = decimate_coord_path(
-        [[float(r.Telemetry_Lon), float(r.Telemetry_Lat)] for r in completed_sub.itertuples()],
-        max_pts=600,
-    )
-    remaining_path = decimate_coord_path(
-        [[float(r.Telemetry_Lon), float(r.Telemetry_Lat)] for r in remaining_sub.itertuples()],
-        max_pts=600,
-    )
+    if is_live_hw and live_snapshot and live_snapshot.get("track_lonlat"):
+        completed_path = decimate_coord_path(list(live_snapshot["track_lonlat"]), max_pts=600)
+        remaining_path = []
+    else:
+        completed_path = decimate_coord_path(
+            [[float(r.Telemetry_Lon), float(r.Telemetry_Lat)] for r in completed_sub.itertuples()],
+            max_pts=600,
+        )
+        remaining_path = decimate_coord_path(
+            [[float(r.Telemetry_Lon), float(r.Telemetry_Lat)] for r in remaining_sub.itertuples()],
+            max_pts=600,
+        )
     planned_route = [
         [float(wp["lon"]), float(wp["lat"])]
         for wp in (planned_waypoints or [])
@@ -528,8 +537,38 @@ def build_hud_payload(
         else ("COMPLETED" if is_done else ("PAUSED (SIM)" if is_sim else "PAUSED"))
     )
 
-    # Strict honest telemetry policy: never fabricate avionics outside explicit SIMULATION mode
-    if is_sim:
+    # Strict honest telemetry policy: real live hardware first, else SIM (if legacy), else honest N/A
+    if is_live_hw:
+        batt_pct = live_tel.get("battery_pct")
+        batt_v = live_tel.get("battery_voltage_v")
+        batt_txt = (
+            f"{float(batt_pct):.0f}% ({float(batt_v):.1f}V)"
+            if (batt_pct is not None and batt_v is not None)
+            else (f"{float(batt_pct):.0f}%" if batt_pct is not None else "N/A")
+        )
+        cmd_armed = bool(live_snapshot.get("live_commands_armed", False)) if live_snapshot else False
+        fmode = str(live_tel.get("flight_mode") or "CONNECTED")
+        avionics = {
+            "battery": batt_txt,
+            "rc_override": "ARMED" if cmd_armed else "LOCKED (READ-ONLY)",
+            "rc_active": cmd_armed,
+            "control_mode": fmode,
+            "ctrl_active": True,
+            "roll_deg": 0.0,
+            "horizon_caption": f"GIMBAL {pitch:.0f}° · {fmode}",
+            "switches": {
+                "NAV": bool(live_snapshot.get("has_gps_fix", False)) if live_snapshot else False,
+                "ALT": alt > 0.5,
+                "SPD": True,
+                "HDG": True,
+                "RTL": "RTL" in fmode.upper() or "RETURN" in fmode.upper(),
+            },
+            "switch_tooltip": f"Live telemetry ({live_snapshot.get('protocol', 'mavlink')})",
+        }
+        proto_lbl = str((live_snapshot or {}).get("protocol", "MAVLINK")).upper()
+        rf_link = f"LIVE {proto_lbl}"
+        rf_state = "ok"
+    elif is_sim:
         sim_batt = max(35, int(round(96.0 - 0.38 * progress_pct)))
         roll_deg = 0.0
         if len(tel_df) >= 2 and row_pos > 0:

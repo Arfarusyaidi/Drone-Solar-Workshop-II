@@ -708,7 +708,8 @@ class HttpTelemetryTransport(DroneTransport):
 
     def _poll_once(self) -> None:
         req = urllib.request.Request(self.url, headers={"User-Agent": "DroneSolarWorkshopII-HAL/1.0"})
-        with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=self.timeout_s) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         if not isinstance(payload, dict):
             return
