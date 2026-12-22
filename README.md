@@ -44,7 +44,15 @@ python -m pip install pymavlink pyserial   # Required for live MAVLink 2.0 / USB
 
 ### 3. Live Drone Telemetry (Real-Time Map) & Simulation
 Select **Live drone telemetry (real-time)** in the sidebar → **Mission Control** (or connect from **Settings → Drone Configuration**, which auto-switches to Live Telemetry mode).
-- Features a scoped 1 Hz `@st.fragment` viewport, **Tactical 3D HUD** & **Classic 2D Operations**, Home (`H`) anchor, bounded breadcrumb trail + **Clear track**, manual pan override (no snap-back on 1 Hz ticks), no-`(0, 0)` GPS guard, heartbeat staleness states (`LIVE` ≤ 3 s → `STALE` → `LINK LOST`), and double-gated flight commands (`Pause / Hold`, `RTH`, `ROI`, `upload_mission`).
+- Features a scoped 1 Hz `@st.fragment` viewport, **Tactical 3D HUD** & **Classic 2D Operations**, Home (`H`) anchor, bounded breadcrumb trail + **Clear track**, manual pan override (no snap-back on 1 Hz ticks), no-`(0, 0)` GPS guard, heartbeat staleness states (`LIVE` ≤ 3 s → `STALE` → `LINK LOST`), **live anisotropic 3D XYZ safety envelope & detected 3D pole/obstacle overlay** (`Thin-pole 3D demo` toggle included), and double-gated flight commands (`Pause / Hold`, `RTH`, `ROI`, `upload_mission`).
+
+### 4. Universal 3D XYZ Obstacle Avoidance & Thin-Pole Protection
+Hardware-agnostic 3D avoidance across **Depth/RGB-D** (RealSense / OAK-D / MIPI Stereo), **2D/3D LiDAR**, **Rangefinder/Radar rings**, **Monocular RGB depth**, and **MAVLink proximity** (`pipeline/obstacle_perception_3d.py` → pure-stdlib `module_c/reactive_avoidance.py:SafetyEnvelope3D` + `LocalObstacleMap3D` → dual ArduPilot `OBSTACLE_DISTANCE_3D` & PX4 min-distance `OBSTACLE_DISTANCE` in `module_c/drone_hal.py`):
+- **Anisotropic XYZ envelope** around the drone (`R_xy = 1.2 m` + velocity braking extension, tighter `R_z_up = 0.6 m`, larger `R_z_down = 1.0 m` for rotor downwash, `+0.25 m` tall-pole buffer).
+- **Anti-aliasing thin-pole perception:** 3×3 speckle filter + 2nd-nearest order-statistic min-pooling (no mean-pooling washout) + RGB vertical-edge / stereo-hole booster + automatic tall-pole sidestep preference (`0.0 m` wasted vertical climb).
+```bash
+python module_c/sim_test.py --scenario thin_pole_gauntlet
+```
 
 **Option A — Built-in MAVLink Simulator (no drone or Linux needed):**
 ```bash
@@ -83,8 +91,9 @@ bash scripts/setup_jetson_orin_nano.sh --export-tensorrt --bench-test
 ```
 See the full JetPack 6.1 setup & field-readiness checklist in [docs/JETSON_ORIN_NANO_SETUP.md](docs/JETSON_ORIN_NANO_SETUP.md), and wireless dongle / Pixhawk drone integration options in [docs/DRONE_INTEGRATION_ARCHITECTURE.md](docs/DRONE_INTEGRATION_ARCHITECTURE.md).
 
-### 6. Run the Automated Regression & E2E Test Suites
+### 7. Run the Automated Regression & E2E Test Suites
 ```bash
+python tests/test_obstacle_avoidance_3d.py
 python tests/test_stop_and_scan.py
 python tests/test_system_suite.py
 ```

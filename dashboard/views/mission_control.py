@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 import pandas as pd
@@ -14,7 +15,13 @@ import mission_db as MDB
 import tactical_hud_component as THUD
 from views.design_system import MODE_LIVE_TELEMETRY, active_theme_type
 from views.helpers import build_map_targets, compute_ground_speed, condition_label, fmt_duration, is_defect_class
-from views.state_manager import build_hud_payload, build_operational_alerts, decimate_coord_path
+from views.state_manager import (
+    build_circle_ring_latlon,
+    build_hud_payload,
+    build_operational_alerts,
+    build_safety_envelope_polygon_latlon,
+    decimate_coord_path,
+)
 from views.ui_components import render_alerts_panel, render_kpi_strip, status_badge_color
 
 
@@ -416,6 +423,77 @@ def _render_live_quick_connect(live_snap: Mapping[str, Any]) -> None:
                 _body()
 
 
+@st.cache_data(show_spinner=False, max_entries=2)
+def _cached_thin_pole_gauntlet_preview() -> dict[str, Any]:
+    """Cached pure-stdlib 3D thin-pole gauntlet simulation for instant visual inspection."""
+    import reactive_avoidance as RA
+    import sim_test as ST
+
+    res = ST.run_thin_pole_gauntlet_demo(export_outputs=False)
+    ref_lat, ref_lon = 2.2000, 102.2500
+    env = RA.SafetyEnvelope3D(rx_base_m=1.2, ry_base_m=1.2, rz_up_m=0.6, rz_down_m=1.0, tall_pole_extra_xy_m=0.25)
+    raw_obs = [
+        ("tall_pole_center", "pole", 16.0, 0.0, 0.0, 35.0, 0.08, True),
+        ("tall_pole_left", "pole", 28.0, 1.4, 0.0, 30.0, 0.10, True),
+        ("tall_pole_right", "pole", 38.0, -1.2, 0.0, 32.0, 0.09, True),
+        ("small_clutter_1", "point", 47.0, 0.3, 9.85, 10.15, 0.15, False),
+        ("small_clutter_2", "point", 51.0, -0.4, 9.85, 10.15, 0.12, False),
+    ]
+    obs_vis: list[dict[str, Any]] = []
+    for oid, kind, ex, ey, z0, z1, rad, top_u in raw_obs:
+        olat, olon = ST.local_enu_m_to_latlon(ex, ey, ref_lat, ref_lon)
+        keepout = rad + env.ry_base_m + (env.tall_pole_extra_xy_m if kind == "pole" else 0.0)
+        obs_vis.append(
+            {
+                "id": oid,
+                "kind": kind,
+                "lat": olat,
+                "lon": olon,
+                "radius_m": rad,
+                "z_min": z0,
+                "z_max": z1,
+                "top_unknown": top_u,
+                "ring_latlon": build_circle_ring_latlon(olat, olon, keepout),
+            }
+        )
+    track_latlon = [[float(r["Telemetry_Lat"]), float(r["Telemetry_Lon"])] for r in res["telemetry_rows"]]
+    track_lonlat = [[p[1], p[0]] for p in track_latlon]
+    mid_idx = min(len(res["telemetry_rows"]) - 1, max(0, len(res["telemetry_rows"]) // 3))
+    mid_row = res["telemetry_rows"][mid_idx] if res["telemetry_rows"] else {"Telemetry_Lat": ref_lat, "Telemetry_Lon": ref_lon, "Telemetry_Alt_AGL_m": 10.0, "Drone_Yaw_deg": 90.0}
+    env_poly = build_safety_envelope_polygon_latlon(
+        float(mid_row["Telemetry_Lat"]),
+        float(mid_row["Telemetry_Lon"]),
+        yaw_deg=float(mid_row.get("Drone_Yaw_deg", 90.0)),
+        rx_fwd_m=env.effective_rx_fwd(2.5),
+        rx_back_m=env.rx_base_m,
+        ry_m=env.ry_base_m,
+    )
+    return {
+        "obstacles_3d": obs_vis,
+        "track_latlon": track_latlon,
+        "track_lonlat": track_lonlat,
+        "drone": {
+            "lat": float(mid_row["Telemetry_Lat"]),
+            "lon": float(mid_row["Telemetry_Lon"]),
+            "alt": float(mid_row.get("Telemetry_Alt_AGL_m", 10.0)),
+            "yaw": float(mid_row.get("Drone_Yaw_deg", 90.0)),
+            "stale": False,
+        },
+        "home_latlon": track_latlon[0] if track_latlon else [ref_lat, ref_lon],
+        "envelope_poly": env_poly,
+        "envelope_meta": {
+            "rx_fwd_m": round(env.effective_rx_fwd(2.5), 2),
+            "ry_m": env.ry_base_m,
+            "rz_up_m": env.rz_up_m,
+            "rz_down_m": env.rz_down_m,
+        },
+        "min_clearance_m": res.get("min_3d_surface_clearance_m"),
+        "max_alt_dev_m": res.get("max_alt_deviation_m"),
+        "reached": bool(res.get("reached_final_waypoint")),
+        "max_plan_ms": float(res.get("max_plan_ms", 0.0)),
+    }
+
+
 def _render_live_telemetry_workspace(
     *,
     cat_df: pd.DataFrame,
@@ -454,6 +532,18 @@ def _render_live_telemetry_workspace(
             key="mc_live_show_detections",
             help="Optional: overlay geolocated solar panel detections from outputs/ on top of the live map.",
         )
+        show_envelope = st.toggle(
+            "3D XYZ envelope",
+            value=bool(st.session_state.get("mc_live_show_envelope", True)),
+            key="mc_live_show_envelope",
+            help="Draw the drone's anisotropic XYZ safety ellipsoid (velocity braking + downwash) and detected 3D obstacles.",
+        )
+        show_pole_demo = st.toggle(
+            "Thin-pole 3D demo",
+            value=bool(st.session_state.get("mc_live_show_pole_demo", False)),
+            key="mc_live_show_pole_demo",
+            help="Preview the 3D tall thin-pole gauntlet (0.08 m poles + small clutter + horizontal sidestep path).",
+        )
         auto_refresh = st.toggle(
             "Auto-refresh (1 Hz)",
             value=bool(st.session_state.get("hal_live_auto_refresh", True)),
@@ -488,11 +578,26 @@ def _render_live_telemetry_workspace(
     fallback_center = _resolve_live_fallback_center(aoi_poly, planned_wps)
     asset_blocks = MDB.list_asset_blocks(site_name=site_name or None) if st.session_state.get("map_show_blocks", True) else []
 
+    pole_demo_data = _cached_thin_pole_gauntlet_preview() if show_pole_demo else None
+    if pole_demo_data is not None:
+        st.success(
+            f"3D Thin-Pole Gauntlet active (`{len(pole_demo_data['obstacles_3d'])}` poles & small obstacles) · "
+            f"Reached goal: **{pole_demo_data['reached']}** · "
+            f"Min 3D clearance: **`{pole_demo_data['min_clearance_m']} m`** · "
+            f"Max altitude climb: **`{pole_demo_data['max_alt_dev_m']} m`** (pure horizontal sidestep) · "
+            f"Plan time: `{pole_demo_data['max_plan_ms']:.1f} ms`",
+            title="3D XYZ Safety Envelope & Thin-Pole Avoidance Preview",
+            icon=":material/shield:",
+        )
+
     # Scoped 1 Hz streaming fragment (per Streamlit Start/Stop Streaming Fragment pattern)
     run_every = 1.0 if (live_active and auto_refresh) else None
 
     @st.fragment(run_every=run_every)
     def _live_map_viewport() -> None:
+        import module_b_edge as mod_b
+        import reactive_avoidance as RA
+
         snap = LLS.get_live_snapshot()
         link_state = str(snap.get("link_state") or "OFFLINE")
         hb_age = snap.get("heartbeat_age_s")
@@ -564,9 +669,84 @@ def _render_live_telemetry_workspace(
             live_snapshot=snap,
         )
 
+        # Build real-time 3D XYZ safety envelope & detected 3D obstacle overlays
+        env_cfg = RA.SafetyEnvelope3D()
+        env_poly_latlon: list[list[float]] = []
+        env_meta: dict[str, Any] = {
+            "rx_fwd_m": round(env_cfg.effective_rx_fwd(spd_mps), 2),
+            "ry_m": env_cfg.ry_base_m,
+            "rz_up_m": env_cfg.rz_up_m,
+            "rz_down_m": env_cfg.rz_down_m,
+        }
+        obs_3d_vis: list[dict[str, Any]] = []
+        if pole_demo_data is not None:
+            obs_3d_vis = list(pole_demo_data["obstacles_3d"])
+            if show_envelope:
+                env_poly_latlon = list(pole_demo_data["envelope_poly"])
+                env_meta = dict(pole_demo_data["envelope_meta"])
+        elif show_envelope and has_gps and link_state in ("LIVE", "STALE"):
+            d_lat, d_lon = float(tel["latitude"]), float(tel["longitude"])
+            env_poly_latlon = build_safety_envelope_polygon_latlon(
+                d_lat,
+                d_lon,
+                yaw_deg=yaw_deg,
+                rx_fwd_m=env_cfg.effective_rx_fwd(spd_mps),
+                rx_back_m=env_cfg.rx_base_m,
+                ry_m=env_cfg.ry_base_m,
+            )
+            # Project any live incoming MAVLink OBSTACLE_DISTANCE_3D / OBSTACLE_DISTANCE points to WGS84
+            prox_list = snap.get("proximity_obstacles") or []
+            if prox_list:
+                lf = mod_b.LocalFrame(d_lat, d_lon)
+                yr = math.radians(yaw_deg)
+                fn, fe = math.cos(yr), math.sin(yr)
+                rn, re = -math.sin(yr), math.cos(yr)
+                for p_idx, pr in enumerate(prox_list[-32:]):
+                    xf, yr_m, zd = float(pr.get("x", 0.0)), float(pr.get("y", 0.0)), float(pr.get("z", 0.0))
+                    n_m = xf * fn + yr_m * rn
+                    e_m = xf * fe + yr_m * re
+                    olat, olon = lf.to_ll(n_m, e_m)
+                    rad = 0.12
+                    obs_3d_vis.append(
+                        {
+                            "id": f"prox_{pr.get('obstacle_id', p_idx)}",
+                            "kind": str(pr.get("kind", "point")),
+                            "lat": olat,
+                            "lon": olon,
+                            "radius_m": rad,
+                            "z_min": max(0.0, eff_agl - zd - 0.5),
+                            "z_max": max(0.5, eff_agl - zd + 0.5),
+                            "top_unknown": False,
+                            "ring_latlon": build_circle_ring_latlon(olat, olon, rad + env_cfg.ry_base_m),
+                        }
+                    )
+
         # ---- LIVE TACTICAL 3D HUD ----
         if view_mode == "Tactical 3D HUD":
             hud_key = "mission_control_live_hud"
+            hud_snap = snap
+            if pole_demo_data is not None and not (has_gps and link_state in ("LIVE", "STALE")):
+                hud_snap = {
+                    **snap,
+                    "active": True,
+                    "connected": True,
+                    "link_state": "LIVE",
+                    "has_gps_fix": True,
+                    "track_lonlat": pole_demo_data["track_lonlat"],
+                    "track_alt_m": [10.0] * len(pole_demo_data["track_lonlat"]),
+                    "distance_flown_m": 60.0,
+                    "effective_agl_m": 10.0,
+                    "telemetry": {
+                        "latitude": pole_demo_data["drone"]["lat"],
+                        "longitude": pole_demo_data["drone"]["lon"],
+                        "altitude_m": 10.0,
+                        "yaw": pole_demo_data["drone"]["yaw"],
+                        "gimbal_pitch": -90.0,
+                        "ground_speed_mps": 2.5,
+                        "flight_mode": "3D_POLE_DEMO",
+                        "autopilot_type": "SIM_3D",
+                    },
+                }
             hud_payload = build_hud_payload(
                 mode=MODE_LIVE_TELEMETRY,
                 tel_df=pd.DataFrame(),
@@ -579,7 +759,7 @@ def _render_live_telemetry_workspace(
                 t_end=elapsed_s,
                 progress_pct=100.0 if (link_state == "LIVE" and has_gps) else 0.0,
                 playing=False,
-                drone_connected=(link_state == "LIVE"),
+                drone_connected=(link_state == "LIVE") or (pole_demo_data is not None),
                 route_dist={"completed_m": flown_m, "remaining_m": 0.0, "total_m": flown_m},
                 targets=synced_targets,
                 defect_cnt=defect_cnt,
@@ -595,9 +775,11 @@ def _render_live_telemetry_workspace(
                 default_zoom=default_zoom,
                 follow_drone=follow_drone,
                 source_badge="LIVE TELEMETRY",
-                live_snapshot=snap,
+                live_snapshot=hud_snap,
                 live_only=True,
                 fallback_center=fallback_center,
+                safety_envelope_latlon=env_poly_latlon,
+                obstacles_3d=obs_3d_vis,
             )
 
             def _cb_live_target() -> None:
@@ -719,9 +901,18 @@ def _render_live_telemetry_workspace(
                     "stale": link_state != "LIVE",
                 }
                 c_lat, c_lon = live_drone["lat"], live_drone["lon"]
+                active_track_2d = track_latlon
+                active_home_2d = home_latlon
+            elif pole_demo_data is not None:
+                live_drone = dict(pole_demo_data["drone"])
+                c_lat, c_lon = live_drone["lat"], live_drone["lon"]
+                active_track_2d = list(pole_demo_data["track_latlon"])
+                active_home_2d = list(pole_demo_data["home_latlon"])
             else:
                 live_drone = None
                 c_lat, c_lon = fallback_center
+                active_track_2d = track_latlon
+                active_home_2d = home_latlon
 
             map_res = GMAP.render_geographical_map(
                 mode="monitor",
@@ -730,8 +921,11 @@ def _render_live_telemetry_workspace(
                 center_lon=c_lon,
                 zoom=default_zoom,
                 drone=live_drone,
-                home_point=home_latlon,
-                completed_path=track_latlon,
+                home_point=active_home_2d,
+                safety_envelope_poly=env_poly_latlon,
+                safety_envelope_meta=env_meta,
+                obstacles_3d=obs_3d_vis,
+                completed_path=active_track_2d,
                 remaining_path=[],
                 aoi_polygon=aoi_poly,
                 restricted_zones=rz_list,

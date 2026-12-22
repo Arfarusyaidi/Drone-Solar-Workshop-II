@@ -708,6 +708,55 @@ export default function (component) {
       boundsPts.push(hp);
     }
 
+    // 5c. 3D XYZ Safety Envelope Polygon (exact Module B LocalFrame WGS84 coordinates)
+    if (Array.isArray(d.safety_envelope_poly) && d.safety_envelope_poly.length >= 3) {
+      const envMeta = d.safety_envelope_meta || {};
+      const ep = L.polygon(d.safety_envelope_poly, {
+        color: "#06B6D4",
+        weight: 2.2,
+        dashArray: "5 4",
+        fillColor: "#06B6D4",
+        fillOpacity: 0.14,
+      });
+      ep.bindTooltip(
+        `3D XYZ Safety Envelope · Fwd ${Number(envMeta.rx_fwd_m || 1.2).toFixed(1)}m × Lat ${Number(envMeta.ry_m || 1.2).toFixed(1)}m · Z +${Number(envMeta.rz_up_m || 0.6).toFixed(1)}m / -${Number(envMeta.rz_down_m || 1.0).toFixed(1)}m`,
+        { sticky: true }
+      );
+      ep.addTo(state.layerGroup);
+    }
+
+    // 5d. Detected 3D Obstacles (Tall Thin Poles & Small Unknown Objects)
+    (d.obstacles_3d || []).forEach((ob) => {
+      if (!Number.isFinite(Number(ob.lat)) || !Number.isFinite(Number(ob.lon))) return;
+      const isPole = String(ob.kind || "") === "pole";
+      const col = isPole ? "#EF4444" : "#F97316";
+      // Inflated keepout ring (exact WGS84 polygon if supplied)
+      if (Array.isArray(ob.ring_latlon) && ob.ring_latlon.length >= 3) {
+        L.polygon(ob.ring_latlon, {
+          color: col,
+          weight: 1.8,
+          dashArray: "4 4",
+          fillColor: col,
+          fillOpacity: isPole ? 0.16 : 0.12,
+          interactive: false,
+        }).addTo(state.layerGroup);
+      }
+      const mk = L.circleMarker([Number(ob.lat), Number(ob.lon)], {
+        radius: isPole ? 7 : 5,
+        color: "#FFFFFF",
+        weight: 2,
+        fillColor: col,
+        fillOpacity: 0.96,
+      });
+      const topTag = ob.top_unknown ? " (top unbounded)" : "";
+      mk.bindTooltip(
+        `${isPole ? "Tall Thin Pole" : "Small 3D Obstacle"} (${escapeHtml(ob.id || "obs")}) · r=${Number(ob.radius_m || 0.08).toFixed(2)}m · z=${Number(ob.z_min || 0).toFixed(1)}..${Number(ob.z_max || 0).toFixed(1)}m${topTag}`,
+        { direction: "top" }
+      );
+      mk.addTo(state.layerGroup);
+      boundsPts.push([Number(ob.lat), Number(ob.lon)]);
+    });
+
     // 6. Drone Position & Heading Arrow (suppressed when d.drone is null / no 3D GPS fix)
     if (d.drone && Number.isFinite(d.drone.lat) && Number.isFinite(d.drone.lon)) {
       const isStale = Boolean(d.drone.stale);
@@ -1002,6 +1051,9 @@ def render_geographical_map(
     zoom: int = 18,
     drone: Optional[Mapping[str, Any]] = None,
     home_point: Optional[Sequence[float]] = None,
+    safety_envelope_poly: Optional[Sequence[Sequence[float]]] = None,
+    safety_envelope_meta: Optional[Mapping[str, Any]] = None,
+    obstacles_3d: Optional[Sequence[Mapping[str, Any]]] = None,
     completed_path: Optional[Sequence[Sequence[float]]] = None,
     remaining_path: Optional[Sequence[Sequence[float]]] = None,
     aoi_polygon: Optional[Sequence[Sequence[float]]] = None,
@@ -1033,6 +1085,9 @@ def render_geographical_map(
         "zoom": int(zoom),
         "drone": dict(drone) if drone else None,
         "home_point": [float(home_point[0]), float(home_point[1])] if (home_point and len(home_point) >= 2) else None,
+        "safety_envelope_poly": list(safety_envelope_poly or []),
+        "safety_envelope_meta": dict(safety_envelope_meta) if safety_envelope_meta else None,
+        "obstacles_3d": list(obstacles_3d or []),
         "completed_path": list(completed_path or []),
         "remaining_path": list(remaining_path or []),
         "aoi_polygon": list(aoi_polygon or []),

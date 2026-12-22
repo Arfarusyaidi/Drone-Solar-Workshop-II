@@ -446,6 +446,8 @@ class MissionSimConfig:
     max_steps: int = 1200
     export_outputs: bool = True
     planner_waypoints: list[dict[str, Any]] = field(default_factory=list)
+    obstacles_3d: list[Any] = field(default_factory=list)
+    envelope_3d: Any = None
     legs_xy_alt: list[tuple[float, float, float]] = field(
         default_factory=lambda: [
             (0.0, 120.0, 20.0),
@@ -588,7 +590,12 @@ def run_sim_test(config: MissionSimConfig | None = None) -> SimRunResult:
         ref_lon = float(cfg.planner_waypoints[0]["lon"])
         _log("INFO", f"Using first planner waypoint as ENU origin: lat={ref_lat:.6f}, lon={ref_lon:.6f}")
 
-    from reactive_avoidance import ReactiveGeoJsonPlanner
+    from reactive_avoidance import LocalObstacleMap3D, ReactiveGeoJsonPlanner
+
+    obs_map_3d = None
+    if cfg.obstacles_3d:
+        obs_map_3d = LocalObstacleMap3D()
+        obs_map_3d.ingest_observations(cfg.obstacles_3d)
 
     extra_zones: list[GeoJSONZone] = []
     if cfg.planner_waypoints:
@@ -666,6 +673,8 @@ def run_sim_test(config: MissionSimConfig | None = None) -> SimRunResult:
         grid_res_m=cfg.grid_res_m,
         side_preference=cfg.side_preference,
         zones=zones,
+        envelope_3d=cfg.envelope_3d,
+        obstacle_map_3d=obs_map_3d,
     )
 
     _log(
@@ -833,6 +842,8 @@ def run_module_c_simulation(
     step_m: float = 1.0,
     max_steps: int = 1200,
     export_outputs: bool = True,
+    obstacles_3d: Sequence[Any] | None = None,
+    envelope_3d: Any = None,
 ) -> dict[str, Any]:
     resolved_alt: float | None = float(drone_alt_m) if drone_alt_m is not None else None
     if resolved_alt is None and isinstance(mission, Mapping):
@@ -859,6 +870,8 @@ def run_module_c_simulation(
         max_steps=int(max_steps),
         export_outputs=bool(export_outputs),
         planner_waypoints=[dict(w) for w in (waypoints or [])],
+        obstacles_3d=list(obstacles_3d or []),
+        envelope_3d=envelope_3d,
     )
     sim_res = run_sim_test(cfg)
 
@@ -929,6 +942,8 @@ def run_cluttered_obstacle_demo(
     drone_alt_m: float = 3.0,
     obstacle_height_m: float = 6.0,
     export_outputs: bool = True,
+    obstacles_3d: Sequence[Any] | None = None,
+    envelope_3d: Any = None,
 ) -> dict[str, Any]:
     """Run a reproducible cluttered small-obstacle stress demo (no rotation traps)."""
     ref_lat, ref_lon = 2.2000, 102.2500
@@ -962,5 +977,77 @@ def run_cluttered_obstacle_demo(
     )
 
 
+def run_thin_pole_gauntlet_demo(
+    *,
+    corridor_len_m: float = 60.0,
+    drone_alt_m: float = 10.0,
+    export_outputs: bool = False,
+) -> dict[str, Any]:
+    """
+    Stress-test tall thin poles (0.08–0.12 m radius, 30–35 m tall, incl. one dead-center)
+    and small unknown 3D obstacles using `SafetyEnvelope3D` + `LocalObstacleMap3D`.
+    """
+    from reactive_avoidance import Obstacle3D, SafetyEnvelope3D
+
+    ref_lat, ref_lon = 2.2000, 102.2500
+    end_lat, end_lon = local_enu_m_to_latlon(corridor_len_m, 0.0, ref_lat, ref_lon)
+    wps = [
+        {"wp_index": 1, "lat": ref_lat, "lon": ref_lon, "altitude_m": drone_alt_m, "action": "TAKEOFF"},
+        {"wp_index": 2, "lat": end_lat, "lon": end_lon, "altitude_m": drone_alt_m, "action": "RTH_LAND"},
+    ]
+    obstacles = [
+        # Dead-center tall ultra-thin utility pole (radius 8 cm, 35 m tall)
+        Obstacle3D("tall_pole_center", "pole", 16.0, 0.0, 0.0, 35.0, radius_m=0.08, top_unknown=True, persistent=True, source="demo"),
+        # Staggered tall thin poles
+        Obstacle3D("tall_pole_left", "pole", 28.0, 1.4, 0.0, 30.0, radius_m=0.10, top_unknown=True, persistent=True, source="demo"),
+        Obstacle3D("tall_pole_right", "pole", 38.0, -1.2, 0.0, 32.0, radius_m=0.09, top_unknown=True, persistent=True, source="demo"),
+        # Small unknown floating / hanging debris obstacles right near flight altitude
+        Obstacle3D("small_clutter_1", "point", 47.0, 0.3, drone_alt_m - 0.15, drone_alt_m + 0.15, radius_m=0.15, persistent=True, source="demo"),
+        Obstacle3D("small_clutter_2", "point", 51.0, -0.4, drone_alt_m - 0.15, drone_alt_m + 0.15, radius_m=0.12, persistent=True, source="demo"),
+    ]
+    env = SafetyEnvelope3D(rx_base_m=1.2, ry_base_m=1.2, rz_up_m=0.6, rz_down_m=1.0, tall_pole_extra_xy_m=0.25)
+    res = run_module_c_simulation(
+        mission={"mission_id": "THIN_POLE_GAUNTLET", "survey": {"altitude_m": drone_alt_m}},
+        waypoints=wps,
+        ref_lat=ref_lat,
+        ref_lon=ref_lon,
+        drone_alt_m=drone_alt_m,
+        orb_radius_m=1.2,
+        clearance_radius_m=0.25,
+        step_m=0.8,
+        max_steps=400,
+        export_outputs=export_outputs,
+        obstacles_3d=obstacles,
+        envelope_3d=env,
+    )
+    # Compute exact minimum surface clearance to every 3D pole/obstacle across the full flight
+    min_clear_m = float("inf")
+    max_dz_m = 0.0
+    for rec in res["sim_result"].records:
+        px, py, pz = rec.pos_enu
+        max_dz_m = max(max_dz_m, abs(pz - drone_alt_m))
+        for obs in obstacles:
+            d_surf = obs.surface_distance_to((px, py, pz))
+            if d_surf < min_clear_m:
+                min_clear_m = d_surf
+    res["min_3d_surface_clearance_m"] = round(min_clear_m, 3) if not math.isinf(min_clear_m) else None
+    res["max_alt_deviation_m"] = round(max_dz_m, 3)
+    res["obstacles_3d_count"] = len(obstacles)
+    return res
+
+
 if __name__ == "__main__":
+    if "--scenario" in sys.argv:
+        idx = sys.argv.index("--scenario")
+        scen = sys.argv[idx + 1] if idx + 1 < len(sys.argv) else ""
+        if scen == "thin_pole_gauntlet":
+            out = run_thin_pole_gauntlet_demo(export_outputs=False)
+            _log(
+                "INFO",
+                f"Thin-pole gauntlet complete | reached={out['reached_final_waypoint']} | "
+                f"min_clearance={out['min_3d_surface_clearance_m']}m | "
+                f"max_alt_dev={out['max_alt_deviation_m']}m | detours={len(out['detour_history'])} | "
+                f"max_plan_ms={out['max_plan_ms']:.1f}ms",
+            )
+            sys.exit(0 if out["reached_final_waypoint"] else 1)
     run_sim_test(MissionSimConfig())

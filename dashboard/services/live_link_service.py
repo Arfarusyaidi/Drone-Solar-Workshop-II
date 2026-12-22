@@ -204,6 +204,7 @@ class _LiveLinkManager:
                     "distance_flown_m": 0.0,
                     "session_elapsed_s": 0.0,
                     "effective_agl_m": 0.0,
+                    "proximity_obstacles": [],
                     "last_error": last_err,
                 }
 
@@ -261,6 +262,7 @@ class _LiveLinkManager:
                 "distance_flown_m": round(float(self._distance_flown_m), 1),
                 "session_elapsed_s": round(float(elapsed_s), 1),
                 "effective_agl_m": round(float(eff_agl), 2),
+                "proximity_obstacles": tr.latest_proximity_obstacles() if hasattr(tr, "latest_proximity_obstacles") else [],
                 "last_error": last_err,
             }
 

@@ -463,6 +463,56 @@ def build_waypoint_milestones(
     return milestones
 
 
+def build_safety_envelope_polygon_latlon(
+    lat: float,
+    lon: float,
+    *,
+    yaw_deg: float = 0.0,
+    rx_fwd_m: float = 1.2,
+    rx_back_m: float = 1.2,
+    ry_m: float = 1.2,
+    num_pts: int = 32,
+) -> List[List[float]]:
+    """
+    Project the drone's anisotropic XY safety envelope (forward braking + lateral core)
+    into exact WGS84 `[lat, lon]` points using `module_b_edge.LocalFrame` (sole geo source of truth).
+    """
+    import module_b_edge as mod_b
+
+    lf = mod_b.LocalFrame(float(lat), float(lon))
+    yr = math.radians(float(yaw_deg))
+    # NED yaw: 0=North (+N), 90=East (+E); forward = (cos(y), sin(y)) in (N, E), right = (-sin(y), cos(y))
+    fn, fe = math.cos(yr), math.sin(yr)
+    rn, re = -math.sin(yr), math.cos(yr)
+    pts: List[List[float]] = []
+    n = max(12, int(num_pts))
+    for i in range(n):
+        th = 2.0 * math.pi * i / n
+        cf, sf = math.cos(th), math.sin(th)
+        fwd = cf * (float(rx_fwd_m) if cf >= 0.0 else float(rx_back_m))
+        lat_m = sf * float(ry_m)
+        north_m = fwd * fn + lat_m * rn
+        east_m = fwd * fe + lat_m * re
+        p_lat, p_lon = lf.to_ll(north_m, east_m)
+        pts.append([round(float(p_lat), 7), round(float(p_lon), 7)])
+    return pts
+
+
+def build_circle_ring_latlon(lat: float, lon: float, radius_m: float, *, num_pts: int = 20) -> List[List[float]]:
+    """Project an obstacle keepout circle into WGS84 `[lat, lon]` via `module_b_edge.LocalFrame`."""
+    import module_b_edge as mod_b
+
+    lf = mod_b.LocalFrame(float(lat), float(lon))
+    r = max(0.15, float(radius_m))
+    n = max(10, int(num_pts))
+    pts: List[List[float]] = []
+    for i in range(n):
+        th = 2.0 * math.pi * i / n
+        p_lat, p_lon = lf.to_ll(r * math.cos(th), r * math.sin(th))
+        pts.append([round(float(p_lat), 7), round(float(p_lon), 7)])
+    return pts
+
+
 def build_hud_payload(
     *,
     mode: str,
@@ -495,6 +545,8 @@ def build_hud_payload(
     live_snapshot: Optional[Mapping[str, Any]] = None,
     live_only: bool = False,
     fallback_center: Optional[Tuple[float, float]] = None,
+    safety_envelope_latlon: Optional[Sequence[Sequence[float]]] = None,
+    obstacles_3d: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Assemble the complete, honest JSON payload for the 3D Tactical UAV HUD component."""
     snap = live_snapshot if isinstance(live_snapshot, Mapping) else {}
@@ -823,6 +875,23 @@ def build_hud_payload(
         "planned_route": planned_route,
         "aoi": aoi_lonlat,
         "restricted_zones": rz_lonlat,
+        "safety_envelope_lonlat": [
+            [float(p[1]), float(p[0])] for p in (safety_envelope_latlon or []) if len(p) >= 2
+        ],
+        "obstacles_3d": [
+            {
+                "id": o.get("id", "obs"),
+                "kind": o.get("kind", "point"),
+                "lat": float(o["lat"]),
+                "lon": float(o["lon"]),
+                "radius_m": float(o.get("radius_m", 0.08)),
+                "ring_lonlat": [
+                    [float(p[1]), float(p[0])] for p in (o.get("ring_latlon") or []) if len(p) >= 2
+                ],
+            }
+            for o in (obstacles_3d or [])
+            if o.get("lat") is not None and o.get("lon") is not None
+        ],
         "targets": hud_targets,
         "selected_target_id": selected_target_id,
         "milestones": milestones,

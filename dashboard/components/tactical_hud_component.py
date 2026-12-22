@@ -1933,6 +1933,19 @@ function updateMapData(inst, payload) {
 
   setSrc("thud-aoi", buildGeoJsonPolygon(payload.aoi));
   setSrc("thud-rz", buildGeoJsonMultiPolygons(payload.restricted_zones));
+  setSrc("thud-envelope", buildGeoJsonPolygon(payload.safety_envelope_lonlat || []));
+  const obs3d = Array.isArray(payload.obstacles_3d) ? payload.obstacles_3d : [];
+  setSrc("thud-obstacle-rings", buildGeoJsonMultiPolygons(obs3d.map((o) => o.ring_lonlat).filter((r) => Array.isArray(r) && r.length >= 3)));
+  setSrc("thud-obstacles", {
+    type: "FeatureCollection",
+    features: obs3d
+      .filter((o) => Number.isFinite(Number(o.lon)) && Number.isFinite(Number(o.lat)))
+      .map((o) => ({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [Number(o.lon), Number(o.lat)] },
+        properties: { color: o.kind === "pole" ? "#EF4444" : "#F97316", radius: o.kind === "pole" ? 7 : 5 },
+      })),
+  });
   setSrc("thud-planned", buildGeoJsonLine(payload.planned_route));
   setSrc("thud-remaining", buildGeoJsonLine(payload.remaining_path));
   setSrc("thud-completed", buildGeoJsonLine(payload.completed_path));
@@ -2099,6 +2112,9 @@ function initMapLibre(inst, maplibregl, THREE) {
     const empty = { type: "FeatureCollection", features: [] };
     map.addSource("thud-aoi", { type: "geojson", data: empty });
     map.addSource("thud-rz", { type: "geojson", data: empty });
+    map.addSource("thud-envelope", { type: "geojson", data: empty });
+    map.addSource("thud-obstacle-rings", { type: "geojson", data: empty });
+    map.addSource("thud-obstacles", { type: "geojson", data: empty });
     map.addSource("thud-planned", { type: "geojson", data: empty });
     map.addSource("thud-remaining", { type: "geojson", data: empty });
     map.addSource("thud-completed", { type: "geojson", data: empty });
@@ -2110,6 +2126,23 @@ function initMapLibre(inst, maplibregl, THREE) {
 
     map.addLayer({ id: "thud-rz-fill", type: "fill", source: "thud-rz", paint: { "fill-color": "#DC2626", "fill-opacity": 0.22 } });
     map.addLayer({ id: "thud-rz-line", type: "line", source: "thud-rz", paint: { "line-color": "#DC2626", "line-width": 2 } });
+
+    map.addLayer({ id: "thud-envelope-fill", type: "fill", source: "thud-envelope", paint: { "fill-color": "#06B6D4", "fill-opacity": 0.16 } });
+    map.addLayer({ id: "thud-envelope-line", type: "line", source: "thud-envelope", paint: { "line-color": "#06B6D4", "line-width": 2.2, "line-dasharray": [4, 3] } });
+
+    map.addLayer({ id: "thud-obs-rings-fill", type: "fill", source: "thud-obstacle-rings", paint: { "fill-color": "#EF4444", "fill-opacity": 0.18 } });
+    map.addLayer({ id: "thud-obs-rings-line", type: "line", source: "thud-obstacle-rings", paint: { "line-color": "#EF4444", "line-width": 1.8, "line-dasharray": [3, 3] } });
+    map.addLayer({
+      id: "thud-obstacles-dot",
+      type: "circle",
+      source: "thud-obstacles",
+      paint: {
+        "circle-radius": ["get", "radius"],
+        "circle-color": ["get", "color"],
+        "circle-stroke-width": 2.0,
+        "circle-stroke-color": "#FFFFFF",
+      },
+    });
 
     map.addLayer({ id: "thud-planned-line", type: "line", source: "thud-planned", paint: { "line-color": "rgba(226,232,240,0.48)", "line-width": 2.0, "line-dasharray": [5, 4] } });
     map.addLayer({ id: "thud-remaining-line", type: "line", source: "thud-remaining", paint: { "line-color": "rgba(241,245,249,0.72)", "line-width": 2.4, "line-dasharray": [4, 4] } });

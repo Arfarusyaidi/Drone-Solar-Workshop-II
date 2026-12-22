@@ -573,6 +573,39 @@ class DroneTransport(ABC):
             return False, msg
         return False, "Camera mode switching is not supported by this transport."
 
+    def send_obstacle_distance_3d_batch(
+        self,
+        obstacles_frd: Sequence[Mapping[str, Any]],
+        *,
+        time_boot_ms: Optional[int] = None,
+        min_dist_m: float = 0.2,
+        max_dist_m: float = 15.0,
+        sensor_type: int = 0,
+        max_items: int = 36,
+    ) -> Tuple[bool, str]:
+        ok, msg = self._require_command_gate("send_obstacle_distance_3d_batch")
+        if not ok:
+            return False, msg
+        return False, "OBSTACLE_DISTANCE_3D is not supported by this transport."
+
+    def send_obstacle_distance_2d(
+        self,
+        sector_distances_cm: Sequence[int],
+        *,
+        increment_deg: float = 5.0,
+        min_dist_cm: int = 20,
+        max_dist_cm: int = 1500,
+        angle_offset_deg: float = 0.0,
+        sensor_type: int = 0,
+    ) -> Tuple[bool, str]:
+        ok, msg = self._require_command_gate("send_obstacle_distance_2d")
+        if not ok:
+            return False, msg
+        return False, "OBSTACLE_DISTANCE (2D) is not supported by this transport."
+
+    def latest_proximity_obstacles(self) -> List[Dict[str, Any]]:
+        return []
+
     def close(self) -> None:
         return
 
@@ -590,6 +623,7 @@ _MAV_AUTOPILOT_INVALID = 8
 _MAV_AUTOPILOT_PX4 = 12
 _MAV_MODE_FLAG_SAFETY_ARMED = 128
 _MAV_SENSOR_ROTATION_PITCH_270 = 25
+_MAV_FRAME_BODY_FRD = 12
 
 
 class MavlinkTransport(DroneTransport):
@@ -610,6 +644,7 @@ class MavlinkTransport(DroneTransport):
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._tel = DroneTelemetry(protocol="mavlink_v2", simulated=False)
+        self._proximity_obstacles: List[Dict[str, Any]] = []
         self._thread: Optional[threading.Thread] = None
         if auto_start:
             self.connect()
@@ -728,6 +763,50 @@ class MavlinkTransport(DroneTransport):
                 sats = int(getattr(msg, "satellites_visible", 255))
                 if sats < 255:
                     self._tel.satellites_visible = sats
+            elif mtype == "OBSTACLE_DISTANCE_3D":
+                frame_id = int(getattr(msg, "frame", _MAV_FRAME_BODY_FRD))
+                if frame_id == _MAV_FRAME_BODY_FRD:
+                    ox = float(getattr(msg, "x", math.nan))
+                    oy = float(getattr(msg, "y", math.nan))
+                    oz = float(getattr(msg, "z", math.nan))
+                    if math.isfinite(ox) and math.isfinite(oy) and math.isfinite(oz):
+                        self._proximity_obstacles.append(
+                            {
+                                "kind": "point",
+                                "obstacle_id": int(getattr(msg, "obstacle_id", 65535)),
+                                "x": ox,
+                                "y": oy,
+                                "z": oz,
+                                "frame": "BODY_FRD",
+                                "timestamp_s": ts,
+                            }
+                        )
+                        if len(self._proximity_obstacles) > 128:
+                            self._proximity_obstacles = self._proximity_obstacles[-128:]
+            elif mtype == "OBSTACLE_DISTANCE":
+                dists = list(getattr(msg, "distances", []) or [])
+                inc_f = float(getattr(msg, "increment_f", 0.0) or 0.0)
+                inc_deg = inc_f if inc_f > 0.0 else float(getattr(msg, "increment", 5) or 5)
+                off_deg = float(getattr(msg, "angle_offset", 0.0) or 0.0)
+                min_cm = int(getattr(msg, "min_distance", 20) or 20)
+                max_cm = int(getattr(msg, "max_distance", 1500) or 1500)
+                for idx_s, cm in enumerate(dists):
+                    if min_cm <= int(cm) <= max_cm:
+                        az_rad = math.radians(off_deg + idx_s * inc_deg)
+                        rm = float(cm) / 100.0
+                        self._proximity_obstacles.append(
+                            {
+                                "kind": "point",
+                                "obstacle_id": idx_s,
+                                "x": round(rm * math.cos(az_rad), 3),
+                                "y": round(rm * math.sin(az_rad), 3),
+                                "z": 0.0,
+                                "frame": "BODY_FRD",
+                                "timestamp_s": ts,
+                            }
+                        )
+                if len(self._proximity_obstacles) > 128:
+                    self._proximity_obstacles = self._proximity_obstacles[-128:]
 
     def _loop(self) -> None:
         msg_types = [
@@ -740,6 +819,8 @@ class MavlinkTransport(DroneTransport):
             "OPTICAL_FLOW_RAD",
             "SYS_STATUS",
             "GPS_RAW_INT",
+            "OBSTACLE_DISTANCE_3D",
+            "OBSTACLE_DISTANCE",
         ]
         while not self._stop.is_set() and self._conn is not None:
             try:
@@ -753,6 +834,92 @@ class MavlinkTransport(DroneTransport):
     def latest_telemetry(self) -> DroneTelemetry:
         with self._lock:
             return DroneTelemetry(**asdict(self._tel))
+
+    def latest_proximity_obstacles(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [dict(item) for item in self._proximity_obstacles]
+
+    def send_obstacle_distance_3d_batch(
+        self,
+        obstacles_frd: Sequence[Mapping[str, Any]],
+        *,
+        time_boot_ms: Optional[int] = None,
+        min_dist_m: float = 0.2,
+        max_dist_m: float = 15.0,
+        sensor_type: int = 0,
+        max_items: int = 36,
+    ) -> Tuple[bool, str]:
+        """
+        Emit an atomic batch of MAVLink `OBSTACLE_DISTANCE_3D` (ID 11037) packets to
+        ArduPilot `AP_Proximity_MAV` / `AP_OADatabase`.
+        Enforces ArduPilot's verified firmware rules:
+          1. `frame = MAV_FRAME_BODY_FRD (12)` (all other frames are dropped by ArduPilot)
+          2. Identical `time_boot_ms` across every packet in the batch (atomic boundary flush)
+          3. Bounded payload (`<= max_items`, default 36) so thin poles aren't evicted from `OA_DB_SIZE`.
+        """
+        ok, msg = self._require_command_gate("send_obstacle_distance_3d_batch")
+        if not ok or self._conn is None:
+            return False, msg
+
+        batch_ts_ms = int(time.time() * 1000.0) & 0xFFFFFFFF if time_boot_ms is None else (int(time_boot_ms) & 0xFFFFFFFF)
+        sent = 0
+        cap = max(1, min(64, int(max_items)))
+        for item in list(obstacles_frd)[:cap]:
+            ox = float(item.get("x", math.nan))
+            oy = float(item.get("y", math.nan))
+            oz = float(item.get("z", math.nan))
+            if not (math.isfinite(ox) and math.isfinite(oy) and math.isfinite(oz)):
+                continue
+            oid = int(item.get("obstacle_id", 65535)) & 0xFFFF
+            self._conn.mav.obstacle_distance_3d_send(
+                batch_ts_ms,
+                int(sensor_type),
+                _MAV_FRAME_BODY_FRD,
+                oid,
+                ox,
+                oy,
+                oz,
+                float(min_dist_m),
+                float(max_dist_m),
+            )
+            sent += 1
+        return True, f"Sent {sent} OBSTACLE_DISTANCE_3D packet(s) in BODY_FRD (t={batch_ts_ms}ms)."
+
+    def send_obstacle_distance_2d(
+        self,
+        sector_distances_cm: Sequence[int],
+        *,
+        increment_deg: float = 5.0,
+        min_dist_cm: int = 20,
+        max_dist_cm: int = 1500,
+        angle_offset_deg: float = 0.0,
+        sensor_type: int = 0,
+    ) -> Tuple[bool, str]:
+        """
+        Emit standard MAVLink `OBSTACLE_DISTANCE` (ID 330) 72-sector min-distance array
+        for PX4 Collision Prevention (`CP_DIST`) and generic MAVLink autopilots.
+        """
+        ok, msg = self._require_command_gate("send_obstacle_distance_2d")
+        if not ok or self._conn is None:
+            return False, msg
+
+        raw = [int(v) for v in sector_distances_cm[:72]]
+        pad_val = int(max_dist_cm) + 1
+        if len(raw) < 72:
+            raw.extend([pad_val] * (72 - len(raw)))
+        now_us = int(time.time() * 1_000_000)
+        self._conn.mav.obstacle_distance_send(
+            now_us,
+            int(sensor_type),
+            raw,
+            int(round(float(increment_deg))),
+            int(min_dist_cm),
+            int(max_dist_cm),
+            float(increment_deg),
+            float(angle_offset_deg),
+            _MAV_FRAME_BODY_FRD,
+        )
+        return True, f"Sent OBSTACLE_DISTANCE (72 sectors, min={min_dist_cm}cm, max={max_dist_cm}cm)."
 
     def send_pause(self) -> Tuple[bool, str]:
         ok, msg = self._require_command_gate("send_pause")

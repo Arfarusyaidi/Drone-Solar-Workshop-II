@@ -7,6 +7,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, Mapping, Sequence
 
 
 def _ensure_module_c_on_syspath() -> None:
@@ -30,6 +31,701 @@ class _CachedZonePoly:
     min_y: float
     max_y: float
     keepout_column: bool = False
+    height_m: float | None = None
+
+
+@dataclass
+class SafetyEnvelope3D:
+    """
+    Anisotropic drone-centered 3D XYZ safety ellipsoid around the aircraft.
+
+    - Horizontal XY core (`rx_base_m`, `ry_base_m`) dynamically extends along
+      the forward velocity vector by braking distance + pipeline latency:
+      `rx_fwd(v) = rx_base_m + v^2 / (2 * max_brake_decel_mps2) + v * latency_s`.
+    - Vertical Z clearance is asymmetric: tighter above props/GPS mast (`rz_up_m`)
+      and larger below (`rz_down_m`) to account for rotor downwash turbulence.
+    - Tall slender vertical obstacles (`is_tall_pole=True`) receive an extra
+      horizontal uncertainty buffer (`tall_pole_extra_xy_m`) for depth-edge jitter
+      and wind sway.
+    """
+
+    rx_base_m: float = 1.2
+    ry_base_m: float = 1.2
+    rz_up_m: float = 0.6
+    rz_down_m: float = 1.0
+    max_brake_decel_mps2: float = 2.5
+    latency_s: float = 0.15
+    tall_pole_extra_xy_m: float = 0.25
+    soft_factor: float = 1.8
+
+    def effective_rx_fwd(self, speed_mps: float = 0.0) -> float:
+        v = max(0.0, float(speed_mps))
+        decel = max(0.25, float(self.max_brake_decel_mps2))
+        return float(self.rx_base_m) + (v * v) / (2.0 * decel) + v * max(0.0, float(self.latency_s))
+
+    def horizontal_radius_for(self, *, obs_radius_m: float = 0.0, is_tall_pole: bool = False, speed_mps: float = 0.0) -> float:
+        extra = max(0.0, float(obs_radius_m)) + (float(self.tall_pole_extra_xy_m) if is_tall_pole else 0.0)
+        return max(self.effective_rx_fwd(speed_mps), float(self.ry_base_m)) + extra
+
+    def anisotropic_distance(
+        self,
+        drone_pos: tuple[float, float, float],
+        obs_pt: tuple[float, float, float],
+        *,
+        obs_radius_m: float = 0.0,
+        heading_xy: tuple[float, float] = (1.0, 0.0),
+        speed_mps: float = 0.0,
+        is_tall_pole: bool = False,
+    ) -> float:
+        """
+        Return normalized ellipsoid distance `d_aniso`:
+          - `d_aniso < 1.0`  -> hard intrusion inside the drone's 3D XYZ safety envelope
+          - `1.0 <= d < soft_factor` -> inside soft repulsive/avoidance margin
+        """
+        dx = float(obs_pt[0]) - float(drone_pos[0])
+        dy = float(obs_pt[1]) - float(drone_pos[1])
+        dz = float(obs_pt[2]) - float(drone_pos[2])
+
+        h_norm = math.hypot(heading_xy[0], heading_xy[1])
+        hx, hy = (heading_xy[0] / h_norm, heading_xy[1] / h_norm) if h_norm > 1e-6 else (1.0, 0.0)
+        fwd = dx * hx + dy * hy
+        lat = -dx * hy + dy * hx
+
+        extra_xy = max(0.0, float(obs_radius_m)) + (float(self.tall_pole_extra_xy_m) if is_tall_pole else 0.0)
+        rx = (self.effective_rx_fwd(speed_mps) if fwd >= 0.0 else float(self.rx_base_m)) + extra_xy
+        ry = float(self.ry_base_m) + extra_xy
+        # ENU +z is UP: dz > 0 means obstacle is above the drone -> rz_up_m; dz <= 0 -> rz_down_m (downwash)
+        rz = (float(self.rz_up_m) if dz > 0.0 else float(self.rz_down_m)) + max(0.0, float(obs_radius_m))
+
+        return math.sqrt((fwd / max(0.05, rx)) ** 2 + (lat / max(0.05, ry)) ** 2 + (dz / max(0.05, rz)) ** 2)
+
+
+@dataclass
+class Obstacle3D:
+    """Class-agnostic 3D obstacle primitive in local ENU metres (`+z` = up)."""
+
+    obstacle_id: str
+    kind: str = "point"  # "point" | "pole" | "box"
+    x: float = 0.0
+    y: float = 0.0
+    z_min: float = 0.0
+    z_max: float = 0.0
+    radius_m: float = 0.08
+    half_x_m: float = 0.0
+    half_y_m: float = 0.0
+    top_unknown: bool = False
+    persistent: bool = False
+    source: str = "unknown"
+    last_seen_ts: float = 0.0
+    hit_count: int = 1
+
+    def closest_point_to(self, pos: tuple[float, float, float]) -> tuple[tuple[float, float, float], float]:
+        """Return `(closest_reference_point_enu, effective_radius_m)` for exact analytical clearance."""
+        px, py, pz = float(pos[0]), float(pos[1]), float(pos[2])
+        if self.kind == "box":
+            cx = min(max(px, self.x - self.half_x_m), self.x + self.half_x_m)
+            cy = min(max(py, self.y - self.half_y_m), self.y + self.half_y_m)
+            z_top = max(self.z_max, pz + 5.0) if self.top_unknown else self.z_max
+            cz = min(max(pz, self.z_min), z_top)
+            return (cx, cy, cz), max(0.0, float(self.radius_m))
+        if self.kind == "pole":
+            z_top = max(self.z_max, pz + 5.0) if self.top_unknown else self.z_max
+            cz = min(max(pz, self.z_min), z_top)
+            return (self.x, self.y, cz), max(0.02, float(self.radius_m))
+        # Point / small sphere primitive
+        cz = 0.5 * (self.z_min + self.z_max) if self.z_max >= self.z_min else self.z_min
+        return (self.x, self.y, cz), max(0.02, float(self.radius_m))
+
+    def surface_distance_to(self, pos: tuple[float, float, float]) -> float:
+        cp, r = self.closest_point_to(pos)
+        return math.dist(pos, cp) - r
+
+
+class LocalObstacleMap3D:
+    """
+    Pure-stdlib drone-centered 3D obstacle map combining:
+      - ROG-Map-style `0.05 m` fine asymmetric persistence (fast latch on single hit,
+        TTL expiry without grazing-ray carving of thin poles/wires),
+      - Zero-voxel-aliasing analytical `Obstacle3D` primitives (`point`, `pole`, `box`),
+      - Automatic slender vertical column -> `pole` promotion (`Δz >= 1.0 m` or `top_clipped`),
+      - O(1) spatial hash lookup for real-time edge planning on RDK X5 / Jetson.
+    """
+
+    def __init__(
+        self,
+        *,
+        dedup_res_m: float = 0.05,
+        bucket_res_m: float = 1.5,
+        ttl_s: float = 2.0,
+        pole_column_res_m: float = 0.15,
+        pole_min_height_m: float = 1.0,
+        max_dynamic_points: int = 2500,
+    ) -> None:
+        self.dedup_res_m = max(0.02, float(dedup_res_m))
+        self.bucket_res_m = max(0.5, float(bucket_res_m))
+        self.ttl_s = max(0.2, float(ttl_s))
+        self.pole_column_res_m = max(0.05, float(pole_column_res_m))
+        self.pole_min_height_m = max(0.3, float(pole_min_height_m))
+        self.max_dynamic_points = max(100, int(max_dynamic_points))
+
+        self._obstacles: dict[str, Obstacle3D] = {}
+        self._dedup_to_id: dict[tuple[int, int, int], str] = {}
+        self._buckets: dict[tuple[int, int], set[str]] = {}
+        self._promoted_poles: dict[tuple[int, int], Obstacle3D] = {}
+        self._seq: int = 0
+
+    def __len__(self) -> int:
+        return len(self._obstacles) + len(self._promoted_poles)
+
+    def _bucket_coords_for(self, obs: Obstacle3D) -> list[tuple[int, int]]:
+        br = self.bucket_res_m
+        pad_x = max(obs.half_x_m, obs.radius_m)
+        pad_y = max(obs.half_y_m, obs.radius_m)
+        ix0 = int(math.floor((obs.x - pad_x) / br))
+        ix1 = int(math.floor((obs.x + pad_x) / br))
+        iy0 = int(math.floor((obs.y - pad_y) / br))
+        iy1 = int(math.floor((obs.y + pad_y) / br))
+        return [(ix, iy) for ix in range(ix0, ix1 + 1) for iy in range(iy0, iy1 + 1)]
+
+    def _index_add(self, obs: Obstacle3D) -> None:
+        for b in self._bucket_coords_for(obs):
+            self._buckets.setdefault(b, set()).add(obs.obstacle_id)
+
+    def _index_remove(self, obs: Obstacle3D) -> None:
+        for b in self._bucket_coords_for(obs):
+            s = self._buckets.get(b)
+            if s is not None:
+                s.discard(obs.obstacle_id)
+                if not s:
+                    del self._buckets[b]
+
+    def clear(self) -> None:
+        self._obstacles.clear()
+        self._dedup_to_id.clear()
+        self._buckets.clear()
+        self._promoted_poles.clear()
+
+    def add_obstacle(self, obs: Obstacle3D) -> Obstacle3D:
+        existing = self._obstacles.get(obs.obstacle_id)
+        if existing is not None:
+            self._index_remove(existing)
+        self._obstacles[obs.obstacle_id] = obs
+        self._index_add(obs)
+        return obs
+
+    def add_pole(
+        self,
+        x: float,
+        y: float,
+        z_min: float,
+        z_max: float,
+        radius_m: float = 0.10,
+        *,
+        top_unknown: bool = False,
+        obstacle_id: str | None = None,
+        source: str = "manual",
+        persistent: bool = True,
+    ) -> Obstacle3D:
+        self._seq += 1
+        oid = obstacle_id or f"pole_{self._seq}"
+        obs = Obstacle3D(
+            obstacle_id=oid,
+            kind="pole",
+            x=float(x),
+            y=float(y),
+            z_min=float(min(z_min, z_max)),
+            z_max=float(max(z_min, z_max)),
+            radius_m=max(0.02, float(radius_m)),
+            top_unknown=bool(top_unknown),
+            persistent=bool(persistent),
+            source=source,
+            last_seen_ts=time.time(),
+        )
+        return self.add_obstacle(obs)
+
+    def add_box(
+        self,
+        x: float,
+        y: float,
+        half_x_m: float,
+        half_y_m: float,
+        z_min: float,
+        z_max: float,
+        *,
+        top_unknown: bool = False,
+        obstacle_id: str | None = None,
+        source: str = "manual",
+        persistent: bool = True,
+    ) -> Obstacle3D:
+        self._seq += 1
+        oid = obstacle_id or f"box_{self._seq}"
+        obs = Obstacle3D(
+            obstacle_id=oid,
+            kind="box",
+            x=float(x),
+            y=float(y),
+            z_min=float(min(z_min, z_max)),
+            z_max=float(max(z_min, z_max)),
+            radius_m=0.0,
+            half_x_m=max(0.05, float(half_x_m)),
+            half_y_m=max(0.05, float(half_y_m)),
+            top_unknown=bool(top_unknown),
+            persistent=bool(persistent),
+            source=source,
+            last_seen_ts=time.time(),
+        )
+        return self.add_obstacle(obs)
+
+    def prune_expired(self, now_ts: float | None = None) -> int:
+        ref = time.time() if now_ts is None else float(now_ts)
+        expired_ids = [
+            oid
+            for oid, obs in self._obstacles.items()
+            if (not obs.persistent) and (ref - obs.last_seen_ts > self.ttl_s)
+        ]
+        for oid in expired_ids:
+            obs = self._obstacles.pop(oid)
+            self._index_remove(obs)
+        if expired_ids:
+            self._dedup_to_id = {k: v for k, v in self._dedup_to_id.items() if v in self._obstacles}
+            self._rebuild_promoted_poles()
+        return len(expired_ids)
+
+    def _rebuild_promoted_poles(self) -> None:
+        """Group slender vertical stacks of dynamic 3D points into analytical `pole` primitives."""
+        cols: dict[tuple[int, int], list[Obstacle3D]] = {}
+        cres = self.pole_column_res_m
+        for obs in self._obstacles.values():
+            if obs.kind != "point":
+                continue
+            ck = (int(math.floor(obs.x / cres)), int(math.floor(obs.y / cres)))
+            cols.setdefault(ck, []).append(obs)
+
+        promoted: dict[tuple[int, int], Obstacle3D] = {}
+        for ck, pts in cols.items():
+            z_lo = min(p.z_min for p in pts)
+            z_hi = max(p.z_max for p in pts)
+            any_top_clipped = any(p.top_unknown for p in pts)
+            if (z_hi - z_lo) >= self.pole_min_height_m or any_top_clipped:
+                cx = sum(p.x for p in pts) / len(pts)
+                cy = sum(p.y for p in pts) / len(pts)
+                max_r = max(p.radius_m for p in pts)
+                span_xy = max(
+                    (math.hypot(p.x - cx, p.y - cy) for p in pts),
+                    default=0.0,
+                )
+                promoted[ck] = Obstacle3D(
+                    obstacle_id=f"auto_pole_{ck[0]}_{ck[1]}",
+                    kind="pole",
+                    x=cx,
+                    y=cy,
+                    z_min=z_lo,
+                    z_max=z_hi,
+                    radius_m=max(max_r, span_xy + 0.05),
+                    top_unknown=any_top_clipped,
+                    persistent=False,
+                    source=pts[0].source,
+                    last_seen_ts=max(p.last_seen_ts for p in pts),
+                    hit_count=sum(p.hit_count for p in pts),
+                )
+        self._promoted_poles = promoted
+
+    def ingest_observations(
+        self,
+        observations: Sequence[Obstacle3D | Mapping[str, Any]],
+        *,
+        now_ts: float | None = None,
+    ) -> int:
+        """
+        Ingest class-agnostic 3D obstacle observations from ANY sensor adapter
+        (depth camera, 2D/3D LiDAR, radar/rangefinder ring, monocular depth, MAVLink).
+        """
+        ref = time.time() if now_ts is None else float(now_ts)
+        self.prune_expired(ref)
+        added_or_updated = 0
+        dres = self.dedup_res_m
+
+        for raw in observations or []:
+            if isinstance(raw, Obstacle3D):
+                obs = raw
+                if obs.last_seen_ts <= 0.0:
+                    obs.last_seen_ts = ref
+            elif isinstance(raw, Mapping):
+                x = float(raw["x"])
+                y = float(raw["y"])
+                z = float(raw.get("z", raw.get("z_min", 0.0)))
+                z_min = float(raw.get("z_min", z))
+                z_max = float(raw.get("z_max", z))
+                if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z_min) and math.isfinite(z_max)):
+                    continue
+                kind = str(raw.get("kind", "point"))
+                obs = Obstacle3D(
+                    obstacle_id=str(raw.get("obstacle_id", "")),
+                    kind=kind,
+                    x=x,
+                    y=y,
+                    z_min=min(z_min, z_max),
+                    z_max=max(z_min, z_max),
+                    radius_m=max(0.02, float(raw.get("radius_m", 0.08))),
+                    half_x_m=float(raw.get("half_x_m", 0.0)),
+                    half_y_m=float(raw.get("half_y_m", 0.0)),
+                    top_unknown=bool(raw.get("top_unknown", raw.get("top_clipped", False))),
+                    persistent=bool(raw.get("persistent", False)),
+                    source=str(raw.get("source", "sensor")),
+                    last_seen_ts=float(raw.get("timestamp_s", ref)),
+                )
+            else:
+                continue
+
+            if obs.kind == "point" and not obs.persistent:
+                dkey = (
+                    int(math.floor(obs.x / dres)),
+                    int(math.floor(obs.y / dres)),
+                    int(math.floor(obs.z_min / dres)),
+                )
+                prev_id = self._dedup_to_id.get(dkey)
+                if prev_id is not None and prev_id in self._obstacles:
+                    prev = self._obstacles[prev_id]
+                    prev.last_seen_ts = max(prev.last_seen_ts, obs.last_seen_ts)
+                    prev.hit_count += 1
+                    prev.radius_m = max(prev.radius_m, obs.radius_m)
+                    prev.top_unknown = prev.top_unknown or obs.top_unknown
+                    added_or_updated += 1
+                    continue
+                self._seq += 1
+                if not obs.obstacle_id:
+                    obs.obstacle_id = f"pt_{self._seq}"
+                self._dedup_to_id[dkey] = obs.obstacle_id
+                self.add_obstacle(obs)
+                added_or_updated += 1
+            else:
+                if not obs.obstacle_id:
+                    self._seq += 1
+                    obs.obstacle_id = f"{obs.kind}_{self._seq}"
+                self.add_obstacle(obs)
+                added_or_updated += 1
+
+        # Enforce hard dynamic point cap (evict oldest dynamic points first)
+        dyn_points = [o for o in self._obstacles.values() if o.kind == "point" and not o.persistent]
+        if len(dyn_points) > self.max_dynamic_points:
+            dyn_points.sort(key=lambda o: o.last_seen_ts)
+            for victim in dyn_points[: len(dyn_points) - self.max_dynamic_points]:
+                self._obstacles.pop(victim.obstacle_id, None)
+                self._index_remove(victim)
+            self._dedup_to_id = {k: v for k, v in self._dedup_to_id.items() if v in self._obstacles}
+
+        self._rebuild_promoted_poles()
+        return added_or_updated
+
+    def all_obstacles(self) -> list[Obstacle3D]:
+        return list(self._obstacles.values()) + list(self._promoted_poles.values())
+
+    def query_nearby(
+        self,
+        pos_enu: tuple[float, float, float],
+        radius_xy: float,
+        radius_z: float | None = None,
+    ) -> list[Obstacle3D]:
+        if not self._obstacles and not self._promoted_poles:
+            return []
+        px, py, pz = float(pos_enu[0]), float(pos_enu[1]), float(pos_enu[2])
+        br = self.bucket_res_m
+        r_xy = max(0.5, float(radius_xy))
+        ix0 = int(math.floor((px - r_xy) / br))
+        ix1 = int(math.floor((px + r_xy) / br))
+        iy0 = int(math.floor((py - r_xy) / br))
+        iy1 = int(math.floor((py + r_xy) / br))
+
+        seen_ids: set[str] = set()
+        out: list[Obstacle3D] = []
+        for ix in range(ix0, ix1 + 1):
+            for iy in range(iy0, iy1 + 1):
+                ids = self._buckets.get((ix, iy))
+                if not ids:
+                    continue
+                for oid in ids:
+                    if oid in seen_ids:
+                        continue
+                    seen_ids.add(oid)
+                    obs = self._obstacles.get(oid)
+                    if obs is None:
+                        continue
+                    if radius_z is not None and (not obs.top_unknown):
+                        if pz < obs.z_min - radius_z - obs.radius_m or pz > obs.z_max + radius_z + obs.radius_m:
+                            continue
+                    out.append(obs)
+
+        # Always include promoted auto-poles within radius_xy (typically few)
+        for pole in self._promoted_poles.values():
+            if abs(pole.x - px) <= r_xy + pole.radius_m and abs(pole.y - py) <= r_xy + pole.radius_m:
+                out.append(pole)
+        return out
+
+    def evaluate_point(
+        self,
+        pos_enu: tuple[float, float, float],
+        envelope: SafetyEnvelope3D,
+        *,
+        heading_xy: tuple[float, float] = (1.0, 0.0),
+        speed_mps: float = 0.0,
+    ) -> tuple[list[str], float | None, float | None, float, tuple[float, float], bool]:
+        """
+        Evaluate a candidate 3D drone position against all nearby class-agnostic 3D obstacles.
+        Returns `(touching_ids, min_aniso_d, min_surface_m, max_pen_m, escape_vec_xy, has_tall_pole_hit)`.
+        """
+        search_xy = envelope.horizontal_radius_for(obs_radius_m=1.5, is_tall_pole=True, speed_mps=speed_mps) * envelope.soft_factor
+        search_z = max(envelope.rz_up_m, envelope.rz_down_m) * envelope.soft_factor + 1.5
+        nearby = self.query_nearby(pos_enu, search_xy, search_z)
+        if not nearby:
+            return [], None, None, 0.0, (0.0, 0.0), False
+
+        touching: list[str] = []
+        best_aniso = float("inf")
+        best_surf = float("inf")
+        max_pen = 0.0
+        push_x = 0.0
+        push_y = 0.0
+        tall_pole_hit = False
+
+        px, py, _ = pos_enu
+        for obs in nearby:
+            cp, eff_r = obs.closest_point_to(pos_enu)
+            is_pole = obs.kind == "pole"
+            d_aniso = envelope.anisotropic_distance(
+                pos_enu,
+                cp,
+                obs_radius_m=eff_r,
+                heading_xy=heading_xy,
+                speed_mps=speed_mps,
+                is_tall_pole=is_pole,
+            )
+            surf_d = math.dist(pos_enu, cp) - eff_r
+            if d_aniso < best_aniso:
+                best_aniso = d_aniso
+            if surf_d < best_surf:
+                best_surf = surf_d
+
+            if d_aniso <= 1.0:
+                touching.append(obs.obstacle_id)
+                if is_pole:
+                    tall_pole_hit = True
+                pen = max(0.0, (1.0 - d_aniso) * max(envelope.rx_base_m, envelope.ry_base_m))
+                if pen > max_pen:
+                    max_pen = pen
+                away_x = px - cp[0]
+                away_y = py - cp[1]
+                norm = math.hypot(away_x, away_y)
+                if norm > 1e-6:
+                    w = pen + 0.5
+                    push_x += (away_x / norm) * w
+                    push_y += (away_y / norm) * w
+
+        p_norm = math.hypot(push_x, push_y)
+        esc = (push_x / p_norm, push_y / p_norm) if p_norm > 1e-6 else (0.0, 0.0)
+        return (
+            touching,
+            (None if math.isinf(best_aniso) else best_aniso),
+            (None if math.isinf(best_surf) else best_surf),
+            max_pen,
+            esc,
+            tall_pole_hit,
+        )
+
+    def segment_hits(
+        self,
+        a_enu: tuple[float, float, float],
+        b_enu: tuple[float, float, float],
+        envelope: SafetyEnvelope3D,
+        *,
+        heading_xy: tuple[float, float] | None = None,
+        speed_mps: float = 0.0,
+        sample_step_m: float = 0.25,
+    ) -> list[str]:
+        if not self._obstacles and not self._promoted_poles:
+            return []
+        dist = math.dist(a_enu, b_enu)
+        if heading_xy is None:
+            dx, dy = b_enu[0] - a_enu[0], b_enu[1] - a_enu[1]
+            hn = math.hypot(dx, dy)
+            heading_xy = (dx / hn, dy / hn) if hn > 1e-6 else (1.0, 0.0)
+        steps = max(2, int(math.ceil(dist / max(0.15, float(sample_step_m)))))
+        seen: list[str] = []
+        for i in range(1, steps + 1):
+            t = i / steps
+            px = a_enu[0] + (b_enu[0] - a_enu[0]) * t
+            py = a_enu[1] + (b_enu[1] - a_enu[1]) * t
+            pz = a_enu[2] + (b_enu[2] - a_enu[2]) * t
+            hits, _, _, _, _, _ = self.evaluate_point(
+                (px, py, pz), envelope, heading_xy=heading_xy, speed_mps=speed_mps
+            )
+            for h in hits:
+                if h not in seen:
+                    seen.append(h)
+        return seen
+
+    def segment_is_clear(
+        self,
+        a_enu: tuple[float, float, float],
+        b_enu: tuple[float, float, float],
+        envelope: SafetyEnvelope3D,
+        *,
+        heading_xy: tuple[float, float] | None = None,
+        speed_mps: float = 0.0,
+        sample_step_m: float = 0.25,
+    ) -> bool:
+        return len(
+            self.segment_hits(
+                a_enu, b_enu, envelope, heading_xy=heading_xy, speed_mps=speed_mps, sample_step_m=sample_step_m
+            )
+        ) == 0
+
+    def export_prioritized_body_frd(
+        self,
+        drone_pos_enu: tuple[float, float, float],
+        drone_yaw_deg: float,
+        *,
+        max_items: int = 32,
+        max_range_m: float = 15.0,
+    ) -> list[dict[str, Any]]:
+        """
+        Export top `<= max_items` critical 3D obstacles in `MAV_FRAME_BODY_FRD`
+        (`x` forward, `y` right, `z` down) for ArduPilot `OBSTACLE_DISTANCE_3D` (ID 11037).
+        Reserves slots for strict min-distance per 12 azimuth × 3 elevation sectors
+        PLUS stacked vertical samples on every detected tall pole so thin poles are
+        never evicted from ArduPilot's `AP_OADatabase`.
+        """
+        nearby = self.query_nearby(drone_pos_enu, max_range_m, max_range_m)
+        if not nearby:
+            return []
+
+        # Yaw in NED (0=North/+Y_enu, 90=East/+X_enu, CW+)
+        yaw_rad = math.radians(float(drone_yaw_deg))
+        # Forward unit vector in ENU = (sin(yaw), cos(yaw)); Right unit vector = (cos(yaw), -sin(yaw))
+        fx, fy = math.sin(yaw_rad), math.cos(yaw_rad)
+        rx, ry = math.cos(yaw_rad), -math.sin(yaw_rad)
+
+        def to_frd(pt_enu: tuple[float, float, float]) -> tuple[float, float, float]:
+            de = pt_enu[0] - drone_pos_enu[0]
+            dn = pt_enu[1] - drone_pos_enu[1]
+            du = pt_enu[2] - drone_pos_enu[2]
+            x_fwd = de * fx + dn * fy
+            y_rgt = de * rx + dn * ry
+            z_dwn = -du
+            return (x_fwd, y_rgt, z_dwn)
+
+        sectors: dict[tuple[int, int], dict[str, Any]] = {}
+        pole_entries: list[dict[str, Any]] = []
+
+        for idx, obs in enumerate(nearby):
+            cp, eff_r = obs.closest_point_to(drone_pos_enu)
+            xf, yr, zd = to_frd(cp)
+            dist = math.sqrt(xf * xf + yr * yr + zd * zd)
+            if dist <= 0.05 or dist > max_range_m:
+                continue
+            oid_num = (abs(hash(obs.obstacle_id)) % 65534) + 1
+            entry = {
+                "obstacle_id": oid_num,
+                "label": obs.obstacle_id,
+                "kind": obs.kind,
+                "x": round(xf, 3),
+                "y": round(yr, 3),
+                "z": round(zd, 3),
+                "distance_m": round(dist, 3),
+                "radius_m": round(eff_r, 3),
+            }
+            az_deg = (math.degrees(math.atan2(yr, xf)) + 360.0) % 360.0
+            el_deg = math.degrees(math.atan2(-zd, max(1e-6, math.hypot(xf, yr))))
+            az_bin = int(az_deg // 30.0) % 12
+            el_bin = 0 if el_deg < -15.0 else (2 if el_deg > 15.0 else 1)
+            prev = sectors.get((az_bin, el_bin))
+            if prev is None or dist < prev["distance_m"]:
+                sectors[(az_bin, el_bin)] = entry
+
+            # Emit 2 stacked vertical points on tall poles so FCU knows vertical extent
+            if obs.kind == "pole":
+                pole_entries.append(entry)
+                for dz_off in (-0.8, 0.8):
+                    z_sample = cp[2] + dz_off
+                    if z_sample >= obs.z_min and (obs.top_unknown or z_sample <= obs.z_max):
+                        xf2, yr2, zd2 = to_frd((obs.x, obs.y, z_sample))
+                        d2 = math.sqrt(xf2 * xf2 + yr2 * yr2 + zd2 * zd2)
+                        if 0.05 < d2 <= max_range_m:
+                            pole_entries.append({
+                                "obstacle_id": ((oid_num + (1 if dz_off > 0 else 2)) % 65534) + 1,
+                                "label": f"{obs.obstacle_id}_z{dz_off:+.1f}",
+                                "kind": "pole",
+                                "x": round(xf2, 3),
+                                "y": round(yr2, 3),
+                                "z": round(zd2, 3),
+                                "distance_m": round(d2, 3),
+                                "radius_m": round(eff_r, 3),
+                            })
+
+        # Prioritize closest poles first, then fill remaining slots with closest sector obstacles
+        pole_entries.sort(key=lambda e: e["distance_m"])
+        sector_entries = sorted(sectors.values(), key=lambda e: e["distance_m"])
+        out: list[dict[str, Any]] = []
+        seen_xyz: set[tuple[int, int, int]] = set()
+        for item in pole_entries[: max(6, max_items // 2)] + sector_entries:
+            key = (int(round(item["x"] * 10)), int(round(item["y"] * 10)), int(round(item["z"] * 10)))
+            if key in seen_xyz:
+                continue
+            seen_xyz.add(key)
+            out.append(item)
+            if len(out) >= max_items:
+                break
+        return out
+
+    def export_horizontal_sectors_cm(
+        self,
+        drone_pos_enu: tuple[float, float, float],
+        drone_yaw_deg: float,
+        *,
+        num_sectors: int = 72,
+        vertical_band_m: float = 1.5,
+        min_cm: int = 20,
+        max_cm: int = 1500,
+    ) -> list[int]:
+        """
+        Export strict min-distance horizontal sector array (cm) for PX4/MAVLink
+        `OBSTACLE_DISTANCE` (ID 330). Never averages distances across a sector,
+        guaranteeing thin poles remain visible to PX4 Collision Prevention (`CP_DIST`).
+        """
+        n = max(1, min(72, int(num_sectors)))
+        unknown_val = int(max_cm) + 1
+        dists_cm = [unknown_val] * n
+        max_range_m = max_cm / 100.0
+        nearby = self.query_nearby(drone_pos_enu, max_range_m, vertical_band_m)
+        if not nearby:
+            return dists_cm
+
+        yaw_rad = math.radians(float(drone_yaw_deg))
+        fx, fy = math.sin(yaw_rad), math.cos(yaw_rad)
+        rx, ry = math.cos(yaw_rad), -math.sin(yaw_rad)
+        inc_deg = 360.0 / n
+
+        for obs in nearby:
+            cp, eff_r = obs.closest_point_to(drone_pos_enu)
+            if abs(cp[2] - drone_pos_enu[2]) > vertical_band_m + eff_r:
+                continue
+            de = cp[0] - drone_pos_enu[0]
+            dn = cp[1] - drone_pos_enu[1]
+            xf = de * fx + dn * fy
+            yr = de * rx + dn * ry
+            horiz_d = max(0.0, math.hypot(xf, yr) - eff_r)
+            if horiz_d > max_range_m:
+                continue
+            cm = max(int(min_cm), min(int(max_cm), int(round(horiz_d * 100.0))))
+            az_deg = (math.degrees(math.atan2(yr, xf)) + 360.0) % 360.0
+            center_bin = int(round(az_deg / inc_deg)) % n
+            # Angular half-span of obstacle radius so thin poles close-up cover their true angular width
+            ang_half = math.degrees(math.atan2(eff_r + 0.05, max(0.25, horiz_d)))
+            bin_span = max(0, int(math.ceil(ang_half / inc_deg)))
+            for db in range(-bin_span, bin_span + 1):
+                b = (center_bin + db) % n
+                if cm < dists_cm[b]:
+                    dists_cm[b] = cm
+        return dists_cm
 
 
 @dataclass
@@ -86,6 +782,11 @@ class ReactiveGeoJsonPlanner:
     stuck_window_steps: int = 10
     stuck_min_progress_m: float = 1.5
     zones: list[st.GeoJSONZone] = field(default_factory=list)
+    envelope_3d: SafetyEnvelope3D | None = None
+    obstacle_map_3d: LocalObstacleMap3D | None = None
+    cruise_speed_mps: float = 3.0
+    min_alt_m: float = 1.5
+    tall_pole_vertical_penalty: float = 3.5
 
     active_detour: DetourRecord | None = None
     detour_history: list[DetourRecord] = field(default_factory=list)
@@ -149,6 +850,8 @@ class ReactiveGeoJsonPlanner:
             xs = [p[0] for p in poly]
             ys = [p[1] for p in poly]
             is_keepout = bool((zone.properties or {}).get("keepout_column", False))
+            raw_h = (zone.properties or {}).get("height_m", (zone.properties or {}).get("z_max_m"))
+            feat_h = float(raw_h) if raw_h is not None else None
             cached.append(
                 _CachedZonePoly(
                     feature_id=zone.feature_id,
@@ -158,6 +861,7 @@ class ReactiveGeoJsonPlanner:
                     min_y=min(ys),
                     max_y=max(ys),
                     keepout_column=is_keepout,
+                    height_m=feat_h,
                 )
             )
         self._cached_zones = cached
@@ -227,12 +931,21 @@ class ReactiveGeoJsonPlanner:
                 inside = not inside
         return inside
 
+    def _active_envelope_3d(self, keepout_r: float) -> SafetyEnvelope3D:
+        if self.envelope_3d is not None:
+            return self.envelope_3d
+        return SafetyEnvelope3D(
+            rx_base_m=max(0.8, keepout_r),
+            ry_base_m=max(0.8, keepout_r),
+            rz_up_m=0.6,
+            rz_down_m=1.0,
+            max_brake_decel_mps2=2.5,
+            latency_s=0.15,
+        )
+
     def _eval_orb_point(
         self, px: float, py: float, pz: float, keepout_r: float
     ) -> tuple[list[str], float | None, float, tuple[float, float]]:
-        if not self._cached_zones:
-            return [], None, 0.0, (0.0, 0.0)
-
         touching: list[str] = []
         best_d = float("inf")
         max_pen = 0.0
@@ -240,8 +953,9 @@ class ReactiveGeoJsonPlanner:
         push_y = 0.0
 
         for cz in self._cached_zones:
-            # Physical obstacles only block below obstacle_height_m; no-fly keepout columns block all altitudes
-            if (not cz.keepout_column) and pz > self.obstacle_height_m:
+            # Physical obstacles only block below their height (or global obstacle_height_m); no-fly columns block all altitudes
+            eff_h = cz.height_m if cz.height_m is not None else self.obstacle_height_m
+            if (not cz.keepout_column) and pz > eff_h:
                 continue
             if (
                 px < cz.min_x - keepout_r
@@ -272,6 +986,26 @@ class ReactiveGeoJsonPlanner:
                     push_x += (away_x / norm) * w
                     push_y += (away_y / norm) * w
 
+        # Also evaluate class-agnostic 3D XYZ safety envelope against LocalObstacleMap3D (exact poles/points/boxes)
+        if self.obstacle_map_3d is not None and len(self.obstacle_map_3d) > 0:
+            env = self._active_envelope_3d(keepout_r)
+            hx, hy = self._last_heading_xy
+            if math.hypot(hx, hy) <= 1e-6:
+                hx, hy = 1.0, 0.0
+            hits3, _, surf3, pen3, esc3, _ = self.obstacle_map_3d.evaluate_point(
+                (px, py, pz), env, heading_xy=(hx, hy), speed_mps=self.cruise_speed_mps
+            )
+            if surf3 is not None and surf3 < best_d:
+                best_d = surf3
+            if hits3:
+                for h in hits3:
+                    if h not in touching:
+                        touching.append(h)
+                if pen3 > max_pen:
+                    max_pen = pen3
+                push_x += esc3[0] * (pen3 + 0.5)
+                push_y += esc3[1] * (pen3 + 0.5)
+
         p_norm = math.hypot(push_x, push_y)
         esc_vec = (push_x / p_norm, push_y / p_norm) if p_norm > 1e-6 else (0.0, 0.0)
         return touching, (None if math.isinf(best_d) else best_d), max_pen, esc_vec
@@ -281,11 +1015,11 @@ class ReactiveGeoJsonPlanner:
         a: tuple[float, float, float],
         b: tuple[float, float, float],
         keepout_r: float,
-        sample_step_m: float = 0.5,
+        sample_step_m: float = 0.25,
     ) -> list[str]:
-        """Return unique obstacle IDs touched along segment a -> b."""
-        dist = math.hypot(b[0] - a[0], b[1] - a[1])
-        steps = max(2, int(math.ceil(dist / max(0.25, sample_step_m))))
+        """Return unique obstacle IDs touched along segment a -> b (0.25 m step prevents thin-pole tunneling)."""
+        dist = math.dist(a, b)
+        steps = max(2, int(math.ceil(dist / max(0.15, sample_step_m))))
         seen: list[str] = []
         for i in range(1, steps + 1):
             t = i / steps
@@ -305,8 +1039,9 @@ class ReactiveGeoJsonPlanner:
         keepout_r: float,
     ) -> bool:
         ray_keepout = keepout_r + 0.10
-        dist = math.hypot(b[0] - a[0], b[1] - a[1])
-        steps = max(2, int(math.ceil(dist / 0.5)))
+        dist = math.dist(a, b)
+        step = 0.25 if (self.obstacle_map_3d is not None and len(self.obstacle_map_3d) > 0) else 0.5
+        steps = max(2, int(math.ceil(dist / step)))
         for i in range(1, steps + 1):
             t = i / steps
             px = a[0] + (b[0] - a[0]) * t
@@ -481,9 +1216,14 @@ class ReactiveGeoJsonPlanner:
         def to_world(ix: int, iy: int) -> tuple[float, float]:
             return (min_x + ix * res, min_y + iy * res)
 
-        # Lazy cell occupancy evaluation against local_zones only (fast in pure Python)
+        # Lazy cell occupancy evaluation against local_zones AND exact 3D LocalObstacleMap3D
         occ_cache: dict[tuple[int, int], bool] = {}
         eff_r = keepout_r + 0.08
+        has_3d = self.obstacle_map_3d is not None and len(self.obstacle_map_3d) > 0
+        env_3d = self._active_envelope_3d(keepout_r) if has_3d else None
+        hx, hy = self._last_heading_xy
+        if math.hypot(hx, hy) <= 1e-6:
+            hx, hy = 1.0, 0.0
 
         def is_blocked(cell: tuple[int, int]) -> bool:
             cached = occ_cache.get(cell)
@@ -506,6 +1246,12 @@ class ReactiveGeoJsonPlanner:
                 if edge_d <= eff_r:
                     blocked = True
                     break
+            if (not blocked) and has_3d and env_3d is not None and self.obstacle_map_3d is not None:
+                hits3, _, _, _, _, _ = self.obstacle_map_3d.evaluate_point(
+                    (wx, wy, z_plane), env_3d, heading_xy=(hx, hy), speed_mps=self.cruise_speed_mps
+                )
+                if hits3:
+                    blocked = True
             occ_cache[cell] = blocked
             return blocked
 
@@ -644,7 +1390,7 @@ class ReactiveGeoJsonPlanner:
     def _is_sealed_by_keepout_column(
         self, pos: tuple[float, float, float], goal: tuple[float, float, float], keepout_r: float
     ) -> bool:
-        """Check whether blocking zones include an impassable vertical no-fly column."""
+        """Check whether blocking zones/3D obstacles include an impassable vertical no-fly column or unbounded tall pole."""
         hit_ids = set(self._ray_hits(pos, goal, keepout_r))
         if not hit_ids:
             # Also check zones surrounding the drone within 2 * keepout_r
@@ -659,7 +1405,133 @@ class ReactiveGeoJsonPlanner:
         for cz in self._cached_zones:
             if cz.feature_id in hit_ids and cz.keepout_column:
                 return True
+        if self.obstacle_map_3d is not None:
+            env = self._active_envelope_3d(keepout_r)
+            for obs in self.obstacle_map_3d.all_obstacles():
+                if obs.obstacle_id in hit_ids:
+                    if obs.top_unknown:
+                        return True
+                    if obs.z_max + env.rz_down_m + self.overpass_margin_m > self.max_overpass_alt_m:
+                        return True
         return False
+
+    def _required_overpass_alt_m(
+        self, pos: tuple[float, float, float], goal: tuple[float, float, float], keepout_r: float
+    ) -> float:
+        """Compute minimum safe overpass altitude above finite physical blocking obstacles."""
+        overpass_z = self.obstacle_height_m + self.overpass_margin_m
+        hit_ids = set(self._ray_hits(pos, goal, keepout_r))
+        for cz in self._cached_zones:
+            if cz.feature_id in hit_ids and cz.height_m is not None:
+                overpass_z = max(overpass_z, cz.height_m + self.overpass_margin_m)
+        if self.obstacle_map_3d is not None:
+            env = self._active_envelope_3d(keepout_r)
+            for obs in self.obstacle_map_3d.all_obstacles():
+                if obs.obstacle_id in hit_ids and not obs.top_unknown:
+                    overpass_z = max(overpass_z, obs.z_max + env.rz_down_m + self.overpass_margin_m)
+        return overpass_z
+
+    def plan_3d_rollout_step(
+        self,
+        pos: tuple[float, float, float],
+        nominal_target: tuple[float, float, float],
+        step_m: float,
+        *,
+        speed_mps: float | None = None,
+    ) -> tuple[tuple[float, float, float], str]:
+        """
+        Coupled 3D BendyRuler++ sidestep-first trajectory rollout against `SafetyEnvelope3D`
+        and `LocalObstacleMap3D`. Evaluates horizontal fan (`0°, ±15°..±90°`) + coupled 3D
+        diagonal climb/descend primitives + emergency hover brake, enforcing a heavy vertical
+        penalty (`tall_pole_vertical_penalty`) so tall thin poles trigger clean horizontal
+        sidesteps rather than climbing endlessly.
+        """
+        keepout_r = self.orb_radius_m + self.safety_margin_m
+        env = self._active_envelope_3d(keepout_r)
+        spd = self.cruise_speed_mps if speed_mps is None else float(speed_mps)
+        look_d = max(step_m * 2.5, min(self.lookahead_m, math.dist(pos, nominal_target)))
+        gx, gy = nominal_target[0] - pos[0], nominal_target[1] - pos[1]
+        base_ang = math.atan2(gy, gx) if math.hypot(gx, gy) > 1e-6 else 0.0
+        prev_hx, prev_hy = self._last_heading_xy
+        has_prev_h = math.hypot(prev_hx, prev_hy) > 1e-6
+        prev_ang = math.atan2(prev_hy, prev_hx) if has_prev_h else base_ang
+
+        # Candidate directions: (yaw_offset_deg, pitch_offset_deg, label)
+        candidates: list[tuple[float, float, str]] = [
+            (0.0, 0.0, "ROLLOUT_FWD"),
+            (15.0, 0.0, "ROLLOUT_SIDESTEP_LEFT"),
+            (-15.0, 0.0, "ROLLOUT_SIDESTEP_RIGHT"),
+            (30.0, 0.0, "ROLLOUT_SIDESTEP_LEFT"),
+            (-30.0, 0.0, "ROLLOUT_SIDESTEP_RIGHT"),
+            (50.0, 0.0, "ROLLOUT_SIDESTEP_LEFT"),
+            (-50.0, 0.0, "ROLLOUT_SIDESTEP_RIGHT"),
+            (70.0, 0.0, "ROLLOUT_SIDESTEP_LEFT"),
+            (-70.0, 0.0, "ROLLOUT_SIDESTEP_RIGHT"),
+            (90.0, 0.0, "ROLLOUT_SIDESTEP_LEFT"),
+            (-90.0, 0.0, "ROLLOUT_SIDESTEP_RIGHT"),
+            (0.0, 15.0, "ROLLOUT_CLIMB"),
+            (30.0, 15.0, "ROLLOUT_3D_CLIMB_LEFT"),
+            (-30.0, 15.0, "ROLLOUT_3D_CLIMB_RIGHT"),
+            (0.0, -15.0, "ROLLOUT_DESCEND"),
+            (30.0, -15.0, "ROLLOUT_3D_DESC_LEFT"),
+            (-30.0, -15.0, "ROLLOUT_3D_DESC_RIGHT"),
+        ]
+
+        best_score = float("inf")
+        best_next: tuple[float, float, float] | None = None
+        best_label = "HOVER_BRAKE"
+
+        for yaw_off_deg, pitch_off_deg, lbl in candidates:
+            ang = base_ang + math.radians(yaw_off_deg)
+            p_rad = math.radians(pitch_off_deg)
+            cos_p = math.cos(p_rad)
+            dx_u = math.cos(ang) * cos_p
+            dy_u = math.sin(ang) * cos_p
+            dz_u = math.sin(p_rad)
+
+            end_pt = (
+                pos[0] + dx_u * look_d,
+                pos[1] + dy_u * look_d,
+                pos[2] + dz_u * look_d,
+            )
+            # Enforce altitude floor & ceiling
+            if end_pt[2] < self.min_alt_m or end_pt[2] > self.max_overpass_alt_m:
+                continue
+
+            if not self._ray_clear(pos, end_pt, keepout_r):
+                continue
+
+            # Soft-field clearance cost along the rollout
+            soft_cost = 0.0
+            if self.obstacle_map_3d is not None and len(self.obstacle_map_3d) > 0:
+                mid_pt = (
+                    0.5 * (pos[0] + end_pt[0]),
+                    0.5 * (pos[1] + end_pt[1]),
+                    0.5 * (pos[2] + end_pt[2]),
+                )
+                for sample_pt in (mid_pt, end_pt):
+                    _, min_a, _, _, _, _ = self.obstacle_map_3d.evaluate_point(
+                        sample_pt, env, heading_xy=(dx_u, dy_u), speed_mps=spd
+                    )
+                    if min_a is not None and min_a < env.soft_factor:
+                        soft_cost += (env.soft_factor - min_a) ** 2 * 4.0
+
+            goal_dist = math.dist(end_pt, nominal_target)
+            dz_pen = abs(end_pt[2] - nominal_target[2]) * float(self.tall_pole_vertical_penalty)
+            # Directional hysteresis (BendyRuler style): penalize sudden flips across heading
+            ang_diff = abs(((ang - prev_ang + math.pi) % (2.0 * math.pi)) - math.pi)
+            hyst_pen = 0.65 * ang_diff if has_prev_h else 0.0
+            side_pen = 0.25 if (yaw_off_deg * self.side_preference < 0.0) else 0.0
+
+            score = goal_dist + soft_cost + dz_pen + hyst_pen + side_pen
+            if score < best_score:
+                best_score = score
+                best_next = self._move_toward(pos, end_pt, step_m)
+                best_label = lbl
+
+        if best_next is None:
+            return pos, "HOVER_BRAKE"
+        return best_next, best_label
 
     def _is_stuck_or_orbiting(self, pos: tuple[float, float, float], target: tuple[float, float, float], step_m: float) -> bool:
         if len(self._recent_positions) < self._recent_positions.maxlen:
@@ -822,9 +1694,9 @@ class ReactiveGeoJsonPlanner:
                 self.detour_history.append(rec)
                 triggered = rec
             else:
-                # 2D horizontal space is completely sealed -> check no-fly vs physical overpass
+                # 2D horizontal space is completely sealed -> check no-fly / unbounded pole vs physical overpass
                 sealed_no_fly = self._is_sealed_by_keepout_column(pos, next_wp, keepout_r)
-                overpass_z = self.obstacle_height_m + self.overpass_margin_m
+                overpass_z = self._required_overpass_alt_m(pos, next_wp, keepout_r)
                 if (not sealed_no_fly) and (overpass_z <= self.max_overpass_alt_m):
                     self._overpass_active = True
                     self._overpass_alt_m = max(overpass_z, pos[2] + 1.0)
