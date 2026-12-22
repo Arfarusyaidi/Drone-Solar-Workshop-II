@@ -32,6 +32,15 @@ import run_current_pipeline as rcp
 ROOT = Path(__file__).resolve().parent.parent
 MISSIONS_DIR = ROOT / "outputs" / "saved_missions"
 
+MISSION_PATTERNS: Tuple[str, ...] = (
+    "lawnmower",
+    "stop_and_scan_grid",
+    "stop_and_scan_targets",
+)
+MAX_HOVER_STATIONS = 600
+DEFAULT_SETTLE_TIME_S = 1.5
+DEFAULT_FRAMES_PER_STOP = 3
+
 
 def default_sites(telemetry_path: Optional[Path] = None) -> List[Dict[str, Any]]:
     lat0, lon0 = 2.2000, 102.2500
@@ -218,14 +227,159 @@ def run_avoidance_preview(
     return {"ok": False, "error": "run_module_c_simulation not found"}
 
 
+def _load_aoi_target_points(
+    aoi: Any,
+    *,
+    defects_only: bool = True,
+    inventory_path: Optional[Path] = None,
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """Load georeferenced panel targets from Module B inventory GeoJSON inside `aoi`.
+    Returns `(points, fell_back_to_all_panels)` without inventing synthetic coordinates."""
+    inv_file = Path(inventory_path) if inventory_path is not None else (ROOT / "outputs" / "module_b_inventory.geojson")
+    if not inv_file.is_file():
+        return [], False
+    try:
+        raw = json.loads(inv_file.read_text(encoding="utf-8"))
+    except Exception:
+        return [], False
+
+    reviews: Dict[str, Dict[str, Any]] = {}
+    try:
+        reviews = MDB.get_finding_reviews("DEFAULT")
+    except Exception:
+        reviews = {}
+
+    flagged: List[Dict[str, Any]] = []
+    all_in_aoi: List[Dict[str, Any]] = []
+    for feat in raw.get("features") or []:
+        if not isinstance(feat, Mapping):
+            continue
+        props = feat.get("properties") or {}
+        lat = props.get("latitude")
+        lon = props.get("longitude")
+        if lat is None or lon is None:
+            geom = feat.get("geometry") or {}
+            coords = geom.get("coordinates") or []
+            ring = coords[0] if (geom.get("type") == "Polygon" and coords) else []
+            if ring:
+                pts = ring[:-1] if (len(ring) > 1 and ring[0] == ring[-1]) else ring
+                lon = sum(float(p[0]) for p in pts) / len(pts)
+                lat = sum(float(p[1]) for p in pts) / len(pts)
+        if lat is None or lon is None:
+            continue
+        lat_f, lon_f = float(lat), float(lon)
+        if not (math.isfinite(lat_f) and math.isfinite(lon_f)):
+            continue
+        if not aoi.contains_ll(lat_f, lon_f):
+            continue
+
+        cid = str(props.get("catalog_id") or feat.get("id") or "")
+        cond = str(props.get("panel_condition") or props.get("class_name") or "").strip().lower()
+        rev_status = str((reviews.get(cid) or {}).get("review_status") or "").strip().lower()
+        is_flagged = (
+            cond in ("damaged", "dirty", "dirty or soiled", "defective")
+            or rev_status in ("confirmed defect", "needs review")
+        )
+        rec = {
+            "catalog_id": cid,
+            "lat": lat_f,
+            "lon": lon_f,
+            "condition": cond or "solar_panel",
+            "flagged": is_flagged,
+        }
+        all_in_aoi.append(rec)
+        if is_flagged:
+            flagged.append(rec)
+
+    if defects_only:
+        if flagged:
+            return flagged, False
+        if all_in_aoi:
+            return all_in_aoi, True
+        return [], False
+    return all_in_aoi, False
+
+
+def _cluster_and_order_targets_ne(
+    pts_ne: Sequence[Tuple[float, float, Mapping[str, Any]]],
+    *,
+    max_per_cluster: int,
+    cluster_across_m: float,
+    cluster_along_m: float,
+    heading_deg: float,
+) -> List[Tuple[float, float, int]]:
+    """Group nearby target panels in `LocalFrame` NE metres into clusters of up to `max_per_cluster`
+    within `(cluster_across_m, cluster_along_m)` and order centroids via nearest-neighbor tour."""
+    if not pts_ne:
+        return []
+    mod_b = mod_a.load_mod_b_module()
+    an, ae = mod_b.bearing_to_unit(heading_deg)
+    cn, ce = mod_b.bearing_to_unit(heading_deg + 90.0)
+    cap = max(1, int(max_per_cluster))
+    half_c = 0.5 * max(0.5, float(cluster_across_m))
+    half_a = 0.5 * max(0.5, float(cluster_along_m))
+
+    # Sort deterministically along cross-track then along-track before greedy clustering
+    indexed = sorted(
+        pts_ne,
+        key=lambda item: (item[0] * cn + item[1] * ce, item[0] * an + item[1] * ae),
+    )
+    used = [False] * len(indexed)
+    clusters: List[Tuple[float, float, int]] = []
+    for i, (ni, ei, _) in enumerate(indexed):
+        if used[i]:
+            continue
+        used[i] = True
+        ai = ni * an + ei * ae
+        ci = ni * cn + ei * ce
+        members_n = [ni]
+        members_e = [ei]
+        if cap > 1:
+            for j in range(i + 1, len(indexed)):
+                if used[j]:
+                    continue
+                nj, ej, _ = indexed[j]
+                aj = nj * an + ej * ae
+                cj = nj * cn + ej * ce
+                if abs(cj - ci) <= half_c and abs(aj - ai) <= half_a:
+                    used[j] = True
+                    members_n.append(nj)
+                    members_e.append(ej)
+                    if len(members_n) >= cap:
+                        break
+        clusters.append((sum(members_n) / len(members_n), sum(members_e) / len(members_e), len(members_n)))
+
+    # Nearest-neighbor tour starting from the first cluster
+    ordered: List[Tuple[float, float, int]] = [clusters[0]]
+    rem = list(clusters[1:])
+    while rem:
+        cur_n, cur_e, _ = ordered[-1]
+        best_idx = min(range(len(rem)), key=lambda k: math.hypot(rem[k][0] - cur_n, rem[k][1] - cur_e))
+        ordered.append(rem.pop(best_idx))
+    return ordered
+
+
 def generate_route_from_constraints(
     mission: Mapping[str, Any],
     restricted_zones: Optional[Sequence[Sequence[Sequence[float]]]] = None,
     *,
+    mission_pattern: str = "lawnmower",
+    hold_time_s: float = 3.0,
+    accept_radius_m: float = 0.5,
+    panels_per_stop: int = 4,
+    enable_roi: bool = False,
+    target_points: Optional[Sequence[Mapping[str, Any]]] = None,
+    defects_only: bool = True,
+    max_flight_time_min: Optional[float] = None,
+    settle_time_s: float = DEFAULT_SETTLE_TIME_S,
     run_sim: bool = False,
     include_inventory_demo: bool = False,
 ) -> Dict[str, Any]:
     mod_b = mod_a.load_mod_b_module()
+    pattern = str(mission_pattern or "lawnmower").strip().lower()
+    if pattern not in MISSION_PATTERNS:
+        pattern = "lawnmower"
+
     plan_eval = rcp.evaluate_mission_plan(mission)
     if not plan_eval["valid"]:
         return {
@@ -238,9 +392,11 @@ def generate_route_from_constraints(
             "waypoints": [],
             "metrics": {},
             "mission": plan_eval["normalized_mission"],
+            "mission_pattern": pattern,
         }
 
-    norm = plan_eval["normalized_mission"]
+    norm = dict(plan_eval["normalized_mission"])
+    norm["mission_pattern"] = pattern
     constraints = plan_eval["constraints"]
     sv = constraints["survey"]
     aoi = mod_b.AOI.from_mission(norm)
@@ -252,45 +408,268 @@ def generate_route_from_constraints(
     line_sp = max(0.5, float(sv["line_spacing_m"]))
     alt_m = round(float(sv["altitude_agl_m"]), 2)
     speed_mps = max(0.1, float(sv["configured_speed_mps"]))
+    dwell_s = round(max(0.5, float(hold_time_s)), 2)
+    acc_rad_m = round(max(0.1, float(accept_radius_m)), 2)
+    pps = max(1, int(panels_per_stop))
+    warnings = list(plan_eval["warnings"])
 
-    c_vals = [n * cn + e * ce for n, e in aoi.poly]
-    c_min, c_max = min(c_vals), max(c_vals)
-    span_c = c_max - c_min
-    if span_c <= line_sp:
-        sweep_cs = [0.5 * (c_min + c_max)]
-    else:
-        n_lines = max(1, int(math.ceil(span_c / line_sp)))
-        step = span_c / n_lines
-        sweep_cs = [c_min + (i + 0.5) * step for i in range(n_lines)]
+    cam = mod_b.camera_from_mission(norm)
+    across_m, along_m = mod_b.ground_footprint_m(
+        cam, alt_m, image_x_across_track=bool((norm.get("camera") or {}).get("image_x_across_track", True))
+    )
+    sa = norm.get("solar_array") or {}
+    pitch_x = max(0.4, float(sa.get("panel_pitch_x_m") or 1.15))
+    pitch_y = max(0.4, float(sa.get("panel_pitch_y_m") or 1.85))
+    k_side = max(1.0, math.sqrt(float(pps)))
+    max_fov_c = max(0.5, across_m * 0.85)
+    max_fov_a = max(0.5, along_m * 0.85)
+    cluster_c = min(max_fov_c, k_side * pitch_x)
+    cluster_a = min(max_fov_a, k_side * pitch_y)
 
     waypoints: List[Dict[str, Any]] = []
-    for idx, cv in enumerate(sweep_cs):
-        segs = _clip_line_to_polygon_ne(aoi.poly, an, ae, cn, ce, cv)
-        if not segs:
-            continue
-        a_lo, a_hi = segs[0][0], segs[-1][1]
-        ends = (a_lo, a_hi) if (idx % 2 == 0) else (a_hi, a_lo)
-        for av in ends:
-            n_m = av * an + cv * cn
-            e_m = av * ae + cv * ce
-            lat, lon = frame.to_ll(n_m, e_m)
-            waypoints.append(
+
+    if pattern == "lawnmower":
+        c_vals = [n * cn + e * ce for n, e in aoi.poly]
+        c_min, c_max = min(c_vals), max(c_vals)
+        span_c = c_max - c_min
+        if span_c <= line_sp:
+            sweep_cs = [0.5 * (c_min + c_max)]
+        else:
+            n_lines = max(1, int(math.ceil(span_c / line_sp)))
+            step = span_c / n_lines
+            sweep_cs = [c_min + (i + 0.5) * step for i in range(n_lines)]
+
+        for idx, cv in enumerate(sweep_cs):
+            segs = _clip_line_to_polygon_ne(aoi.poly, an, ae, cn, ce, cv)
+            if not segs:
+                continue
+            a_lo, a_hi = segs[0][0], segs[-1][1]
+            ends = (a_lo, a_hi) if (idx % 2 == 0) else (a_hi, a_lo)
+            for av in ends:
+                n_m = av * an + cv * cn
+                e_m = av * ae + cv * ce
+                lat, lon = frame.to_ll(n_m, e_m)
+                waypoints.append(
+                    {
+                        "wp_index": len(waypoints) + 1,
+                        "lat": round(lat, 7),
+                        "lon": round(lon, 7),
+                        "altitude_m": alt_m,
+                        "action": "WAYPOINT",
+                    }
+                )
+
+        if waypoints:
+            waypoints[0]["action"] = "TAKEOFF"
+            if len(waypoints) > 1:
+                waypoints[-1]["action"] = "RTH_LAND"
+
+    elif pattern == "stop_and_scan_grid":
+        if (k_side * pitch_x > max_fov_c) or (k_side * pitch_y > max_fov_a):
+            warnings.append(
                 {
-                    "wp_index": len(waypoints) + 1,
-                    "lat": round(lat, 7),
-                    "lon": round(lon, 7),
-                    "altitude_m": alt_m,
-                    "action": "WAYPOINT",
+                    "level": "warning",
+                    "code": "cluster_clamped_to_fov",
+                    "message": (
+                        f"Requested {pps}-panel cluster ({k_side * pitch_x:.1f}×{k_side * pitch_y:.1f} m) exceeds "
+                        f"nadir camera footprint ({across_m:.1f}×{along_m:.1f} m) at {alt_m:.1f} m AGL; "
+                        f"station spacing clamped to {cluster_c:.1f}×{cluster_a:.1f} m to prevent blind gaps."
+                    ),
                 }
             )
 
-    if waypoints:
-        waypoints[0]["action"] = "TAKEOFF"
-        if len(waypoints) > 1:
-            waypoints[-1]["action"] = "RTH_LAND"
+        step_c, step_a = cluster_c, cluster_a
+        est_raw = aoi.area_m2 / max(0.25, step_c * step_a)
+        if est_raw > MAX_HOVER_STATIONS:
+            scale = math.sqrt(est_raw / float(MAX_HOVER_STATIONS))
+            step_c *= scale
+            step_a *= scale
+            warnings.append(
+                {
+                    "level": "warning",
+                    "code": "cluster_density_clamped",
+                    "message": (
+                        f"Large AOI ({aoi.area_m2:,.0f} m²) would require ~{int(est_raw):,} stops at {cluster_c:.1f}×{cluster_a:.1f} m; "
+                        f"station spacing scaled to {step_c:.1f}×{step_a:.1f} m (≤{MAX_HOVER_STATIONS} stops) to stay within autopilot mission memory."
+                    ),
+                }
+            )
+
+        c_vals = [n * cn + e * ce for n, e in aoi.poly]
+        c_min, c_max = min(c_vals), max(c_vals)
+        span_c = c_max - c_min
+        if span_c <= step_c:
+            sweep_cs = [0.5 * (c_min + c_max)]
+        else:
+            n_lines = max(1, int(math.ceil(span_c / step_c)))
+            dc = span_c / n_lines
+            sweep_cs = [c_min + (i + 0.5) * dc for i in range(n_lines)]
+
+        hover_stations: List[Dict[str, Any]] = []
+        for idx, cv in enumerate(sweep_cs):
+            segs = _clip_line_to_polygon_ne(aoi.poly, an, ae, cn, ce, cv)
+            if not segs:
+                continue
+            line_avs: List[float] = []
+            for seg_lo, seg_hi in segs:
+                seg_len = seg_hi - seg_lo
+                if seg_len <= step_a:
+                    line_avs.append(0.5 * (seg_lo + seg_hi))
+                else:
+                    n_along = max(1, int(math.ceil(seg_len / step_a)))
+                    da = seg_len / n_along
+                    line_avs.extend(seg_lo + (j + 0.5) * da for j in range(n_along))
+            if idx % 2 == 1:
+                line_avs.reverse()
+            for av in line_avs:
+                n_m = av * an + cv * cn
+                e_m = av * ae + cv * ce
+                lat, lon = frame.to_ll(n_m, e_m)
+                st_wp: Dict[str, Any] = {
+                    "wp_index": 0,
+                    "lat": round(lat, 7),
+                    "lon": round(lon, 7),
+                    "altitude_m": alt_m,
+                    "action": "HOVER_SCAN",
+                    "hold_time_s": dwell_s,
+                    "accept_radius_m": acc_rad_m,
+                    "camera_mode": "NADIR",
+                    "panels_per_stop": pps,
+                }
+                if enable_roi:
+                    st_wp["roi_lat"] = round(lat, 7)
+                    st_wp["roi_lon"] = round(lon, 7)
+                    st_wp["roi_alt_m"] = 0.0
+                hover_stations.append(st_wp)
+
+        if hover_stations:
+            h0 = hover_stations[0]
+            waypoints.append(
+                {
+                    "wp_index": 1,
+                    "lat": h0["lat"],
+                    "lon": h0["lon"],
+                    "altitude_m": alt_m,
+                    "action": "TAKEOFF",
+                    "hold_time_s": 0.0,
+                    "accept_radius_m": acc_rad_m,
+                    "camera_mode": "FRONT",
+                }
+            )
+            for hs in hover_stations:
+                hs["wp_index"] = len(waypoints) + 1
+                waypoints.append(hs)
+            waypoints.append(
+                {
+                    "wp_index": len(waypoints) + 1,
+                    "lat": h0["lat"],
+                    "lon": h0["lon"],
+                    "altitude_m": alt_m,
+                    "action": "RTH_LAND",
+                    "hold_time_s": 0.0,
+                    "accept_radius_m": acc_rad_m,
+                    "camera_mode": "FRONT",
+                }
+            )
+
+    elif pattern == "stop_and_scan_targets":
+        fell_back = False
+        if target_points is not None:
+            raw_targets: List[Dict[str, Any]] = []
+            for tp in target_points:
+                la = tp.get("lat", tp.get("latitude"))
+                lo = tp.get("lon", tp.get("longitude"))
+                if la is not None and lo is not None and math.isfinite(float(la)) and math.isfinite(float(lo)):
+                    raw_targets.append({"lat": float(la), "lon": float(lo), "meta": dict(tp)})
+        else:
+            raw_targets, fell_back = _load_aoi_target_points(aoi, defects_only=defects_only)
+
+        if fell_back:
+            warnings.append(
+                {
+                    "level": "warning",
+                    "code": "targets_fallback_all_panels",
+                    "message": "No defective or flagged panels found inside AOI; included all cataloged panels inside AOI.",
+                }
+            )
+
+        if not raw_targets:
+            return {
+                "ok": False,
+                "errors": [
+                    {
+                        "level": "error",
+                        "code": "no_targets_in_aoi",
+                        "message": (
+                            "No cataloged solar panels found inside the drawn AOI boundary. "
+                            "Run a baseline survey or switch Flight pattern to Stop & scan (grid)."
+                        ),
+                    }
+                ],
+                "warnings": warnings,
+                "constraints": constraints,
+                "survey_check": plan_eval["survey_check"],
+                "restricted_check": {"ok": True, "waypoint_violations": [], "segment_violations": []},
+                "waypoints": [],
+                "metrics": {},
+                "mission": norm,
+                "aoi_polygon": aoi.polygon_ll(),
+                "mission_pattern": pattern,
+            }
+
+        pts_ne = [(frame.to_ne(t["lat"], t["lon"])[0], frame.to_ne(t["lat"], t["lon"])[1], t) for t in raw_targets]
+        clusters_ne = _cluster_and_order_targets_ne(
+            pts_ne,
+            max_per_cluster=pps,
+            cluster_across_m=cluster_c,
+            cluster_along_m=cluster_a,
+            heading_deg=heading,
+        )
+        first_lat, first_lon = frame.to_ll(clusters_ne[0][0], clusters_ne[0][1])
+        waypoints.append(
+            {
+                "wp_index": 1,
+                "lat": round(first_lat, 7),
+                "lon": round(first_lon, 7),
+                "altitude_m": alt_m,
+                "action": "TAKEOFF",
+                "hold_time_s": 0.0,
+                "accept_radius_m": acc_rad_m,
+                "camera_mode": "FRONT",
+            }
+        )
+        for cn_m, ce_m, cnt in clusters_ne:
+            clat, clon = frame.to_ll(cn_m, ce_m)
+            st_wp = {
+                "wp_index": len(waypoints) + 1,
+                "lat": round(clat, 7),
+                "lon": round(clon, 7),
+                "altitude_m": alt_m,
+                "action": "HOVER_SCAN",
+                "hold_time_s": dwell_s,
+                "accept_radius_m": acc_rad_m,
+                "camera_mode": "NADIR",
+                "panels_per_stop": cnt,
+            }
+            if enable_roi:
+                st_wp["roi_lat"] = round(clat, 7)
+                st_wp["roi_lon"] = round(clon, 7)
+                st_wp["roi_alt_m"] = 0.0
+            waypoints.append(st_wp)
+        waypoints.append(
+            {
+                "wp_index": len(waypoints) + 1,
+                "lat": round(first_lat, 7),
+                "lon": round(first_lon, 7),
+                "altitude_m": alt_m,
+                "action": "RTH_LAND",
+                "hold_time_s": 0.0,
+                "accept_radius_m": acc_rad_m,
+                "camera_mode": "FRONT",
+            }
+        )
 
     rz_check = check_restricted_zones(waypoints, restricted_zones or [])
-    warnings = list(plan_eval["warnings"])
     if not rz_check["ok"]:
         parts = []
         if rz_check["waypoint_violations"]:
@@ -307,8 +686,42 @@ def generate_route_from_constraints(
         )
 
     metrics = compute_waypoint_metrics(
-        waypoints, aoi_area_m2=aoi.area_m2, speed_mps=speed_mps, constraints=constraints
+        waypoints,
+        aoi_area_m2=aoi.area_m2,
+        speed_mps=speed_mps,
+        constraints=constraints,
+        mission_pattern=pattern,
+        max_flight_time_min=max_flight_time_min,
+        settle_time_s=settle_time_s,
     )
+
+    batt_pct = metrics.get("battery_usage_pct")
+    if batt_pct is not None and max_flight_time_min is not None:
+        est_min = float(metrics.get("estimated_duration_s") or 0.0) / 60.0
+        if batt_pct > 100.0:
+            warnings.append(
+                {
+                    "level": "warning",
+                    "code": "battery_endurance_exceeded",
+                    "message": (
+                        f"Estimated flight duration ({est_min:.1f} min incl. {metrics.get('hover_stop_count', 0)} hover stops) "
+                        f"exceeds aircraft max endurance ({float(max_flight_time_min):.0f} min, {batt_pct:.0f}%). "
+                        "Increase cluster size (e.g. 3×3 / 4×4), shorten dwell time, or split AOI into smaller blocks."
+                    ),
+                }
+            )
+        elif batt_pct > 80.0:
+            warnings.append(
+                {
+                    "level": "warning",
+                    "code": "battery_reserve_warning",
+                    "message": (
+                        f"Estimated flight duration ({est_min:.1f} min) uses {batt_pct:.0f}% of max endurance "
+                        f"({float(max_flight_time_min):.0f} min), leaving <20% RTH battery reserve."
+                    ),
+                }
+            )
+
     sim_out = (
         run_avoidance_preview(
             norm,
@@ -321,9 +734,11 @@ def generate_route_from_constraints(
         else None
     )
     MDB.get_logger().info(
-        "Generated route for mission '%s': %d waypoints, %.1f m2, rz_ok=%s",
+        "Generated %s route for mission '%s': %d waypoints (%d hover stops), %.1f m2, rz_ok=%s",
+        pattern,
         norm.get("mission_id"),
         len(waypoints),
+        metrics.get("hover_stop_count", 0),
         aoi.area_m2,
         rz_check["ok"],
     )
@@ -338,6 +753,7 @@ def generate_route_from_constraints(
         "metrics": metrics,
         "mission": norm,
         "aoi_polygon": aoi.polygon_ll(),
+        "mission_pattern": pattern,
         "module_c_sim": sim_out,
     }
 
@@ -348,6 +764,9 @@ def compute_waypoint_metrics(
     aoi_area_m2: float,
     speed_mps: float,
     constraints: Optional[Mapping[str, Any]] = None,
+    mission_pattern: str = "lawnmower",
+    max_flight_time_min: Optional[float] = None,
+    settle_time_s: float = DEFAULT_SETTLE_TIME_S,
 ) -> Dict[str, Any]:
     mod_b = mod_a.load_mod_b_module()
     dist_m = 0.0
@@ -359,17 +778,44 @@ def compute_waypoint_metrics(
     speed = max(0.1, float(speed_mps))
     sv = (constraints or {}).get("survey") or {}
     trig_sp = float(sv["trigger_spacing_m"]) if sv.get("trigger_spacing_m") is not None else None
-    est_imgs = (
-        max(len(waypoints), int(math.ceil(dist_m / trig_sp)) + 1)
-        if (trig_sp and trig_sp > 0 and dist_m > 0)
-        else (len(waypoints) if waypoints else None)
+
+    hover_stops = [
+        w
+        for w in waypoints
+        if str(w.get("action", "")).upper() == "HOVER_SCAN" or float(w.get("hold_time_s", 0.0) or 0.0) > 0.0
+    ]
+    num_stops = len(hover_stops)
+    transit_s = (dist_m / speed) if dist_m > 0 else 0.0
+    dwell_s = sum(float(w.get("hold_time_s", 0.0) or 0.0) for w in hover_stops) + (
+        num_stops * max(0.0, float(settle_time_s)) if num_stops > 0 else 0.0
     )
+    total_dur_s = round(transit_s + dwell_s, 1)
+
+    if num_stops > 0:
+        est_imgs: Optional[int] = num_stops * DEFAULT_FRAMES_PER_STOP
+    else:
+        est_imgs = (
+            max(len(waypoints), int(math.ceil(dist_m / trig_sp)) + 1)
+            if (trig_sp and trig_sp > 0 and dist_m > 0)
+            else (len(waypoints) if waypoints else None)
+        )
+
+    batt_pct: Optional[float] = None
+    if max_flight_time_min is not None and float(max_flight_time_min) > 0:
+        batt_pct = round(100.0 * total_dur_s / (float(max_flight_time_min) * 60.0), 1)
+
     return {
+        "mission_pattern": str(mission_pattern or ("stop_and_scan_grid" if num_stops > 0 else "lawnmower")),
         "survey_area_m2": round(float(aoi_area_m2), 1),
         "estimated_route_distance_m": round(dist_m, 1),
         "waypoint_count": len(waypoints),
-        "estimated_duration_s": round(dist_m / speed, 1) if dist_m > 0 else 0.0,
+        "hover_stop_count": num_stops,
+        "transit_duration_s": round(transit_s, 1),
+        "hover_dwell_total_s": round(dwell_s, 1),
+        "estimated_duration_s": total_dur_s,
         "estimated_image_count": est_imgs,
+        "battery_usage_pct": batt_pct,
+        "max_flight_time_min": float(max_flight_time_min) if max_flight_time_min is not None else None,
         "expected_coverage_pct": 100.0 if (waypoints and aoi_area_m2 > 0) else 0.0,
         "altitude_agl_m": round(float(waypoints[0]["altitude_m"]), 2)
         if waypoints
@@ -393,19 +839,105 @@ def export_qgc_plan(
     speed_mps: float = 3.0,
     restricted_zones: Optional[Sequence[Sequence[Sequence[float]]]] = None,
 ) -> Dict[str, Any]:
-    items = []
+    items: List[Dict[str, Any]] = []
+    roi_active = False
     for i, wp in enumerate(waypoints):
-        cmd = 22 if i == 0 else (20 if wp.get("action") == "RTH_LAND" else 16)
+        act = str(wp.get("action", "WAYPOINT")).upper()
+        alt = float(wp.get("altitude_m", 20.0))
+
+        if act == "ROI_LOCATION":
+            rlat = float(wp.get("roi_lat", wp.get("lat", 0.0)))
+            rlon = float(wp.get("roi_lon", wp.get("lon", 0.0)))
+            ralt = float(wp.get("roi_alt_m", 0.0))
+            items.append(
+                {
+                    "AMSLAltAboveTerrain": None,
+                    "Altitude": ralt,
+                    "AltitudeMode": 1,
+                    "autoContinue": True,
+                    "command": 195,  # MAV_CMD_DO_SET_ROI_LOCATION
+                    "doJumpId": len(items) + 1,
+                    "frame": 3,
+                    "params": [0, 0, 0, 0, rlat, rlon, ralt],
+                    "type": "SimpleItem",
+                }
+            )
+            roi_active = True
+            continue
+
+        if act == "ROI_NONE":
+            items.append(
+                {
+                    "AMSLAltAboveTerrain": None,
+                    "Altitude": 0.0,
+                    "AltitudeMode": 1,
+                    "autoContinue": True,
+                    "command": 197,  # MAV_CMD_DO_SET_ROI_NONE
+                    "doJumpId": len(items) + 1,
+                    "frame": 2,
+                    "params": [0, 0, 0, 0, 0, 0, 0],
+                    "type": "SimpleItem",
+                }
+            )
+            roi_active = False
+            continue
+
+        if act == "RTH_LAND" and roi_active:
+            items.append(
+                {
+                    "AMSLAltAboveTerrain": None,
+                    "Altitude": 0.0,
+                    "AltitudeMode": 1,
+                    "autoContinue": True,
+                    "command": 197,  # MAV_CMD_DO_SET_ROI_NONE before RTL
+                    "doJumpId": len(items) + 1,
+                    "frame": 2,
+                    "params": [0, 0, 0, 0, 0, 0, 0],
+                    "type": "SimpleItem",
+                }
+            )
+            roi_active = False
+
+        if wp.get("roi_lat") is not None and wp.get("roi_lon") is not None and act != "RTH_LAND":
+            items.append(
+                {
+                    "AMSLAltAboveTerrain": None,
+                    "Altitude": float(wp.get("roi_alt_m", 0.0)),
+                    "AltitudeMode": 1,
+                    "autoContinue": True,
+                    "command": 195,  # MAV_CMD_DO_SET_ROI_LOCATION
+                    "doJumpId": len(items) + 1,
+                    "frame": 3,
+                    "params": [
+                        0,
+                        0,
+                        0,
+                        0,
+                        float(wp["roi_lat"]),
+                        float(wp["roi_lon"]),
+                        float(wp.get("roi_alt_m", 0.0)),
+                    ],
+                    "type": "SimpleItem",
+                }
+            )
+            roi_active = True
+
+        cmd = 22 if (i == 0 or act == "TAKEOFF") else (20 if act == "RTH_LAND" else 16)
+        hold_param = float(wp.get("hold_time_s", 0.0) or 0.0) if cmd == 16 else 0
+        rad_param = float(wp.get("accept_radius_m", 0.0) or 0.0) if cmd == 16 else 0
+        # Keep exact integer 0 for standard lawnmower plans when hold/radius are unset
+        p1: Any = int(0) if hold_param == 0.0 else round(hold_param, 2)
+        p2: Any = int(0) if rad_param == 0.0 else round(rad_param, 2)
         items.append(
             {
                 "AMSLAltAboveTerrain": None,
-                "Altitude": float(wp["altitude_m"]),
+                "Altitude": alt,
                 "AltitudeMode": 1,
                 "autoContinue": True,
                 "command": cmd,
-                "doJumpId": i + 1,
+                "doJumpId": len(items) + 1,
                 "frame": 3,
-                "params": [0, 0, 0, None, float(wp["lat"]), float(wp["lon"]), float(wp["altitude_m"])],
+                "params": [p1, p2, 0, None, float(wp["lat"]), float(wp["lon"]), alt],
                 "type": "SimpleItem",
             }
         )

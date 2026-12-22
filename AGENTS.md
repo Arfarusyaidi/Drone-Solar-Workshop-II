@@ -23,7 +23,9 @@ Follow these invariants whenever adding, refactoring, or merging code across Mod
 4. **Streamlit UI & Adapter Cleanliness:**
    - Keep `mission_planner_adapter.generate_route_from_constraints()` fast and side-effect-free (`run_sim=False` by default); trigger heavy simulations from explicit user actions, not during page renders or map drags.
    - Use `width="stretch"` (not deprecated `use_container_width=True`) and preserve the `st.grid` fallback in `dashboard/dashboard.py` for Python 3.10 / Streamlit `1.65.0` on JetPack 6.1.
+   - Isolate 1 Hz live telemetry/map updates inside `@st.fragment(run_every=...)` (never full-app `st.rerun(scope="app")` loops or `time.sleep` loops), and never re-center Leaflet/MapLibre viewports on coordinate updates while the operator is manually panning (`follow_drone=False` or post-drag).
 
-5. **Git & Test Baseline Hygiene:**
+5. **Git, Runtime & Test Baseline Hygiene:**
+   - Verify the repository root contains `dashboard/dashboard.py` before running CLI or Streamlit commands (this workspace may nest the repo under `WORKSHOP-II-main/WORKSHOP-II-main/`); on Windows, if bare `python` hits the Store alias, invoke the project Python interpreter explicitly.
    - Never commit unregistered nested Git repositories (e.g., `PX4-Autopilot`), virtualenvs, or ad-hoc simulation outputs (`outputs/sim_3d_*`).
    - Do not overwrite baseline `outputs/` regression fixtures (`len(packets) == 6`, `len(cat_df) == 33`) relied on by `tests/test_system_suite.py`.

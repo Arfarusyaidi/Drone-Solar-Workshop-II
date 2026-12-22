@@ -1650,8 +1650,8 @@ function createFallbackRenderer(canvas, rootEl, getState, onTargetClick) {
       screenTargets.push({ x: tx, y: ty, catalog_id: t.catalog_id });
     }
 
-    // Drone + ground wedge + drop-line
-    if (st.drone) {
+    // Drone + ground wedge + drop-line (suppressed when drone.valid === false)
+    if (st.drone && st.drone.valid !== false) {
       const [dx, dy] = toScreen(st.drone.lon, st.drone.lat, bbox, w, h, is3d);
       const lift = is3d ? Math.min(72, Math.max(24, Number(st.drone.alt || 25) * 1.4)) : 0;
       const yawRad = ((Number(st.drone.yaw || 0) - 90) * Math.PI) / 180;
@@ -1972,13 +1972,19 @@ function updateMapData(inst, payload) {
   }
 
   // Fallback 2D HTML UAV marker if Three.js failed to load
-  if (!inst.hasThree && payload.drone && ml) {
-    if (!inst.uavFallbackMarker) {
-      const el = document.createElement("div");
-      el.style.cssText = "width:22px;height:22px;border-radius:50%;background:#F97316;border:3px solid #fff;box-shadow:0 0 14px #F97316;";
-      inst.uavFallbackMarker = new ml.Marker({ element: el }).setLngLat([payload.drone.lon, payload.drone.lat]).addTo(map);
-    } else {
-      inst.uavFallbackMarker.setLngLat([payload.drone.lon, payload.drone.lat]);
+  if (!inst.hasThree && ml) {
+    if (payload.drone && payload.drone.valid !== false && Number.isFinite(payload.drone.lon) && Number.isFinite(payload.drone.lat)) {
+      const col = payload.drone.stale ? "#D97706" : "#F97316";
+      if (!inst.uavFallbackMarker) {
+        const el = document.createElement("div");
+        el.style.cssText = `width:22px;height:22px;border-radius:50%;background:${col};border:3px solid #fff;box-shadow:0 0 14px ${col};`;
+        inst.uavFallbackMarker = new ml.Marker({ element: el }).setLngLat([payload.drone.lon, payload.drone.lat]).addTo(map);
+      } else {
+        inst.uavFallbackMarker.setLngLat([payload.drone.lon, payload.drone.lat]);
+      }
+    } else if (inst.uavFallbackMarker) {
+      inst.uavFallbackMarker.remove();
+      inst.uavFallbackMarker = null;
     }
   }
 
@@ -1990,7 +1996,7 @@ function updateMapData(inst, payload) {
 function syncCalloutOnMap(inst) {
   if (!inst.map || !inst.payload || !inst.payload.drone) return;
   const d = inst.payload.drone;
-  if (!Number.isFinite(d.lon) || !Number.isFinite(d.lat)) return;
+  if (d.valid === false || !Number.isFinite(d.lon) || !Number.isFinite(d.lat)) return;
   const pt = inst.map.project([d.lon, d.lat]);
   const rect = inst.viewport.getBoundingClientRect();
   positionCallout(inst.root, pt.x, pt.y - (inst.view3d ? 38 : 0), rect.width || 1100, rect.height || 760);
@@ -2145,7 +2151,7 @@ function initMapLibre(inst, maplibregl, THREE) {
       try {
         const layer = buildThreeUavLayer(maplibregl, THREE, () => {
           const p = inst.payload;
-          if (!p || !p.drone) return null;
+          if (!p || !p.drone || p.drone.valid === false) return null;
           return {
             lat: p.drone.lat,
             lon: p.drone.lon,
@@ -2196,6 +2202,7 @@ function initMapLibre(inst, maplibregl, THREE) {
     inst.root.querySelector(".thud-loading").classList.add("thud-hidden");
   });
 
+  map.on("dragstart", () => { inst.userPanned = true; });
   map.on("move", () => syncCalloutOnMap(inst));
   map.on("zoom", () => syncCalloutOnMap(inst));
   map.on("pitch", () => syncCalloutOnMap(inst));
@@ -2261,6 +2268,8 @@ export default function (component) {
       uavFallbackMarker: null,
       fallback: null,
       activeBasemap: "satellite",
+      userPanned: false,
+      lastFollowDrone: Boolean(payload.follow_drone),
       setTriggerValue,
       emit(name, val) {
         if (typeof inst.setTriggerValue === "function") inst.setTriggerValue(name, val);
@@ -2296,8 +2305,9 @@ export default function (component) {
       else if (inst.map) inst.map.zoomOut({ duration: 250 });
     });
     root.querySelector(".thud-act-center").addEventListener("click", () => {
+      inst.userPanned = false;
       if (inst.fallback) inst.fallback.resetView();
-      else if (inst.map && inst.payload && inst.payload.drone) {
+      else if (inst.map && inst.payload && inst.payload.drone && inst.payload.drone.valid !== false) {
         inst.map.easeTo({
           center: [inst.payload.drone.lon, inst.payload.drone.lat],
           duration: 450,
@@ -2359,8 +2369,13 @@ export default function (component) {
     if (inst.map && inst.mapReady && inst.view3d && payload.exaggeration) {
       try { inst.map.setTerrain({ source: "terrainSource", exaggeration: Number(payload.exaggeration) }); } catch (_e) {}
     }
-    // Follow drone smoothly during playback when requested
-    if (inst.map && inst.mapReady && payload.follow_drone && payload.drone) {
+    // Follow drone smoothly when requested (respecting manual pan override)
+    const nextFollow = Boolean(payload.follow_drone);
+    if (nextFollow && !inst.lastFollowDrone) {
+      inst.userPanned = false;
+    }
+    inst.lastFollowDrone = nextFollow;
+    if (inst.map && inst.mapReady && nextFollow && !inst.userPanned && payload.drone && payload.drone.valid !== false) {
       if (Number.isFinite(payload.drone.lon) && Number.isFinite(payload.drone.lat)) {
         inst.map.easeTo({ center: [payload.drone.lon, payload.drone.lat], duration: 350 });
       }

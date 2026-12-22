@@ -13,7 +13,7 @@ import mission_db as MDB
 import mission_planner_adapter as MPA
 import module_a_pipeline as mod_a
 import pipeline_adapter as PA
-from views.design_system import active_theme_type
+from views.design_system import MODE_LIVE_TELEMETRY, PAGE_CONTROL, active_theme_type
 from views.state_manager import get_cached_health, invalidate_health_cache
 from views.ui_components import render_system_health_panel
 
@@ -223,7 +223,12 @@ def render_settings_page(
                         baud=hal_baud,
                         live_commands_armed=bool(st.session_state.get("pref_live_flight_commands_armed", False)),
                     )
-                    (st.success if res_conn.get("ok") else st.error)(res_conn.get("detail", ""))
+                    if res_conn.get("ok"):
+                        st.session_state["_pending_data_source_mode"] = MODE_LIVE_TELEMETRY
+                        st.session_state["playing"] = False
+                        st.success(res_conn.get("detail", ""))
+                    else:
+                        st.error(res_conn.get("detail", ""))
                     st.rerun()
 
                 if b2.button(
@@ -269,11 +274,28 @@ def render_settings_page(
                         if live_snap.get("has_gps_fix")
                         else "Waiting for 3D GPS fix"
                     )
+                    rf_txt = (
+                        f" · Rangefinder: `{tel['rangefinder_agl_m']:.2f}m`"
+                        if tel.get("rangefinder_agl_m") is not None
+                        else ""
+                    )
+                    of_txt = (
+                        f" · OptFlow Q: `{tel['optical_flow_quality']}`"
+                        if tel.get("optical_flow_quality") is not None
+                        else ""
+                    )
                     st.info(
-                        f"**{status_lbl}** on `{live_snap.get('endpoint')}` · Mode: `{tel.get('flight_mode', 'N/A')}` · "
-                        f"GPS: `{gps_txt}` · Battery: `{tel.get('battery_pct') if tel.get('battery_pct') is not None else 'N/A'}%` · "
+                        f"**{status_lbl}** on `{live_snap.get('endpoint')}` · "
+                        f"Stack: `{tel.get('autopilot_type', 'UNKNOWN')}` · Mode: `{tel.get('flight_mode', 'N/A')}` · "
+                        f"GPS: `{gps_txt}`{rf_txt}{of_txt} · "
+                        f"Cam: `{tel.get('camera_mode', 'NADIR')}` · "
+                        f"Battery: `{tel.get('battery_pct') if tel.get('battery_pct') is not None else 'N/A'}%` · "
                         f"Sats: `{tel.get('satellites_visible') if tel.get('satellites_visible') is not None else 'N/A'}`"
                     )
+                    if st.button("Open Live Telemetry Map", icon=":material/map:", key="hal_open_live_map_btn"):
+                        st.session_state["_pending_data_source_mode"] = MODE_LIVE_TELEMETRY
+                        st.session_state["_pending_nav_page"] = PAGE_CONTROL
+                        st.rerun()
                 else:
                     last_probe = st.session_state.get("hal_last_probe")
                     if isinstance(last_probe, dict) and last_probe.get("telemetry"):

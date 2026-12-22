@@ -19,7 +19,7 @@ import streamlit as st
 import health_service as HS
 import mission_control_view as MC
 import mission_db as MDB
-from views.design_system import MODE_LEGACY, MODE_LIVE, MODE_REAL, PAGE_OVERVIEW, active_theme_type
+from views.design_system import MODE_LEGACY, MODE_LIVE, MODE_LIVE_TELEMETRY, MODE_REAL, PAGE_OVERVIEW, active_theme_type
 from views.helpers import condition_label, fmt_duration, is_defect_class
 
 
@@ -161,6 +161,7 @@ def build_operational_alerts(
     geo_state: Optional[Mapping[str, Any]],
     pipeline_warnings: Sequence[str],
     health: Optional[Mapping[str, Any]] = None,
+    live_snapshot: Optional[Mapping[str, Any]] = None,
 ) -> List[Dict[str, str]]:
     """Assemble truthful operational alerts from live pipeline outputs, planner state, and health probes."""
     alerts: List[Dict[str, str]] = []
@@ -264,21 +265,71 @@ def build_operational_alerts(
             "detail": "Displayed telemetry and targets come from archived simulated CSV datasets, not live flight data.",
         })
 
-    # 6. Drone connection & battery honesty alerts
-    drone_status = ((health or {}).get("components") or {}).get("Drone / GNSS Link", {}).get("status", "Offline")
-    if "offline" in str(drone_status).lower() or "disconnect" in str(drone_status).lower():
+    # 6. Drone connection, staleness & battery honesty alerts
+    ls = live_snapshot if isinstance(live_snapshot, Mapping) else {}
+    link_state = str(ls.get("link_state") or "OFFLINE")
+    if ls.get("active"):
+        hb_age = ls.get("heartbeat_age_s")
+        if link_state == "LINK_LOST":
+            alerts.append({
+                "severity": "critical",
+                "category": "Drone Link",
+                "title": "Live drone communication lost",
+                "detail": (
+                    f"No MAVLink/HTTP heartbeat received for {hb_age}s on {ls.get('endpoint', '')}. "
+                    "Vehicle marker is frozen at last valid GPS position and live flight commands are locked."
+                ),
+            })
+        elif link_state == "STALE":
+            alerts.append({
+                "severity": "warning",
+                "category": "Drone Link",
+                "title": "Live drone telemetry stale",
+                "detail": (
+                    f"Last heartbeat was {hb_age}s ago (> 3 s). "
+                    "Live flight commands are locked until fresh heartbeats resume."
+                ),
+            })
+        elif link_state == "AWAITING_HEARTBEAT":
+            alerts.append({
+                "severity": "info",
+                "category": "Drone Link",
+                "title": "Listening for live drone heartbeat",
+                "detail": f"Transport open on {ls.get('endpoint', '')}; waiting for autopilot HEARTBEAT packets.",
+            })
+        elif not ls.get("has_gps_fix"):
+            lt = ls.get("telemetry") or {}
+            alerts.append({
+                "severity": "warning",
+                "category": "GNSS",
+                "title": "Waiting for 3D GPS fix",
+                "detail": (
+                    f"Connected ({lt.get('autopilot_type', 'MAVLink')}, sats={lt.get('satellites_visible', 0)}). "
+                    "Drone marker is suppressed until a valid 3D GPS lock is reported."
+                ),
+            })
+    elif mode == MODE_LIVE_TELEMETRY:
         alerts.append({
             "severity": "info",
             "category": "Drone Link",
-            "title": "Drone autopilot disconnected (ground-station mode)",
-            "detail": "No live MAVLink link detected. Flight replay and mission planning remain fully operational; hardware flight controls are locked.",
+            "title": "Live telemetry standby — connect a vehicle link",
+            "detail": "Connect via the inline Quick-Connect panel on Mission Control or Settings → Drone Configuration.",
         })
-    alerts.append({
-        "severity": "info",
-        "category": "Battery Telemetry",
-        "title": "Battery telemetry not available in recorded stream",
-        "detail": "The active telemetry schema logs pose and gimbal angles without live battery voltage/SoC frames.",
-    })
+    else:
+        drone_status = ((health or {}).get("components") or {}).get("Drone / GNSS Link", {}).get("status", "Offline")
+        if "offline" in str(drone_status).lower() or "disconnect" in str(drone_status).lower():
+            alerts.append({
+                "severity": "info",
+                "category": "Drone Link",
+                "title": "Drone autopilot disconnected (ground-station mode)",
+                "detail": "No live MAVLink link detected. Flight replay and mission planning remain fully operational; hardware flight controls are locked.",
+            })
+        alerts.append({
+            "severity": "info",
+            "category": "Battery Telemetry",
+            "title": "Battery telemetry not available in recorded stream",
+            "detail": "The active telemetry schema logs pose and gimbal angles without live battery voltage/SoC frames.",
+        })
 
     # 7. Storage or DB component errors from health probe
     for cname, cinfo in ((health or {}).get("components") or {}).items():
@@ -442,12 +493,31 @@ def build_hud_payload(
     follow_drone: bool = False,
     source_badge: Optional[str] = None,
     live_snapshot: Optional[Mapping[str, Any]] = None,
+    live_only: bool = False,
+    fallback_center: Optional[Tuple[float, float]] = None,
 ) -> Dict[str, Any]:
     """Assemble the complete, honest JSON payload for the 3D Tactical UAV HUD component."""
-    is_live_hw = bool(drone_connected and isinstance(live_snapshot, Mapping) and live_snapshot.get("connected"))
-    live_tel = (live_snapshot.get("telemetry") or {}) if is_live_hw else {}
+    snap = live_snapshot if isinstance(live_snapshot, Mapping) else {}
+    link_state = str(snap.get("link_state") or ("LIVE" if snap.get("connected") else "OFFLINE"))
+    has_live_gps = bool(snap.get("has_gps_fix", False))
+    is_live_hw = bool(live_only or (drone_connected and snap.get("connected")))
+    live_tel = (snap.get("telemetry") or {}) if snap.get("active") else {}
     is_sim = (mode == MODE_LEGACY) and not is_live_hw
-    if is_live_hw:
+
+    if live_only:
+        if link_state == "LIVE" and has_live_gps:
+            mode_badge = {"label": "LIVE DRONE", "tone": "green"}
+        elif link_state == "LIVE":
+            mode_badge = {"label": "NO GPS FIX", "tone": "orange"}
+        elif link_state == "STALE":
+            mode_badge = {"label": "LINK STALE", "tone": "orange"}
+        elif link_state == "LINK_LOST":
+            mode_badge = {"label": "LINK LOST", "tone": "red"}
+        elif link_state == "AWAITING_HEARTBEAT":
+            mode_badge = {"label": "LISTENING", "tone": "blue"}
+        else:
+            mode_badge = {"label": "OFFLINE", "tone": "orange"}
+    elif is_live_hw:
         mode_badge = {"label": "LIVE DRONE", "tone": "green"}
     elif is_sim:
         mode_badge = {"label": "SIMULATION", "tone": "orange"}
@@ -460,16 +530,39 @@ def build_hud_payload(
     else:
         mode_badge = {"label": "RECORDED REPLAY", "tone": "blue"}
 
-    lat = float(current_tel.get("Telemetry_Lat", 0.0))
-    lon = float(current_tel.get("Telemetry_Lon", 0.0))
-    alt = float(current_tel.get("Telemetry_Alt_AGL_m", 0.0))
-    yaw = float(current_tel.get("Drone_Yaw_deg", 0.0))
-    pitch = float(current_tel.get("Gimbal_Pitch_deg", -45.0))
+    fb_lat, fb_lon = fallback_center if fallback_center else (2.2000, 102.2500)
+    drone_valid = True
+    drone_stale = False
+    if live_only:
+        if has_live_gps and link_state in ("LIVE", "STALE"):
+            lat = float(live_tel["latitude"])
+            lon = float(live_tel["longitude"])
+            alt = float(snap.get("effective_agl_m", live_tel.get("altitude_m") or 0.0))
+            yaw = float(live_tel.get("yaw", 0.0))
+            pitch = float(live_tel.get("gimbal_pitch", -90.0))
+            drone_valid = True
+            drone_stale = link_state != "LIVE"
+        else:
+            lat, lon = float(fb_lat), float(fb_lon)
+            alt = float(snap.get("effective_agl_m", live_tel.get("altitude_m") or 0.0))
+            yaw = float(live_tel.get("yaw", 0.0))
+            pitch = float(live_tel.get("gimbal_pitch", -90.0))
+            drone_valid = False
+            drone_stale = True
+    else:
+        lat = float(current_tel.get("Telemetry_Lat", fb_lat))
+        lon = float(current_tel.get("Telemetry_Lon", fb_lon))
+        alt = float(current_tel.get("Telemetry_Alt_AGL_m", 0.0))
+        yaw = float(current_tel.get("Drone_Yaw_deg", 0.0))
+        pitch = float(current_tel.get("Gimbal_Pitch_deg", -45.0))
 
     completed_sub = tel_df[tel_df["Frame_Index"] <= view_frame] if not tel_df.empty else tel_df
     remaining_sub = tel_df[tel_df["Frame_Index"] >= view_frame] if not tel_df.empty else tel_df
-    if is_live_hw and live_snapshot and live_snapshot.get("track_lonlat"):
-        completed_path = decimate_coord_path(list(live_snapshot["track_lonlat"]), max_pts=600)
+    if live_only:
+        completed_path = decimate_coord_path(list(snap.get("track_lonlat") or []), max_pts=600)
+        remaining_path = []
+    elif is_live_hw and snap.get("track_lonlat"):
+        completed_path = decimate_coord_path(list(snap["track_lonlat"]), max_pts=600)
         remaining_path = []
     else:
         completed_path = decimate_coord_path(
@@ -512,8 +605,38 @@ def build_hud_payload(
             }
         )
 
-    milestones = build_waypoint_milestones(tel_df, planned_waypoints, view_frame)
-    alt_profile = build_altitude_profile(tel_df, view_frame)
+    if live_only:
+        milestones = []
+        valid_wps = [
+            wp for wp in (planned_waypoints or [])
+            if isinstance(wp, Mapping) and wp.get("lat") is not None and wp.get("lon") is not None
+        ]
+        if valid_wps:
+            k = min(7, len(valid_wps))
+            pick_idxs = [int(round(i * (len(valid_wps) - 1) / max(1, k - 1))) for i in range(k)]
+            for idx, wi in enumerate(pick_idxs):
+                wp = valid_wps[wi]
+                lbl = "LAUNCH" if idx == 0 else ("RTB" if idx == k - 1 else f"WP{idx}")
+                milestones.append({
+                    "label": lbl,
+                    "frame_index": idx,
+                    "lat": float(wp["lat"]),
+                    "lon": float(wp["lon"]),
+                    "state": "upcoming",
+                })
+        raw_alts = [float(a) for a in (snap.get("track_alt_m") or [])]
+        if len(raw_alts) > 120:
+            idxs = [int(round(i * (len(raw_alts) - 1) / 119)) for i in range(120)]
+            raw_alts = [raw_alts[i] for i in idxs]
+        alt_profile = {
+            "values": raw_alts,
+            "cursor_idx": max(0, len(raw_alts) - 1),
+            "min": float(min(raw_alts)) if raw_alts else 0.0,
+            "max": float(max(raw_alts)) if raw_alts else 0.0,
+        }
+    else:
+        milestones = build_waypoint_milestones(tel_df, planned_waypoints, view_frame)
+        alt_profile = build_altitude_profile(tel_df, view_frame)
 
     next_wp = "RTB"
     bearing = yaw
@@ -529,13 +652,26 @@ def build_hud_payload(
             next_wp = milestones[-1]["label"]
 
     is_done = view_frame >= max_frame and max_frame > min_frame
-    state_txt = "EN ROUTE" if playing else ("COMPLETED" if is_done else "PAUSED")
-    phase_txt = "RETURN" if progress_pct >= 92.0 else ("LAUNCH" if view_frame <= min_frame else "SURVEY")
-    callout_status = (
-        ("ON PATROL (SIM)" if is_sim else "ON SURVEY")
-        if playing
-        else ("COMPLETED" if is_done else ("PAUSED (SIM)" if is_sim else "PAUSED"))
-    )
+    if live_only:
+        hb_age = snap.get("heartbeat_age_s")
+        fmode = str(live_tel.get("flight_mode") or link_state)
+        state_txt = fmode if link_state == "LIVE" else link_state
+        phase_txt = str(live_tel.get("camera_mode") or "LIVE")
+        callout_status = f"LIVE · {fmode}" if link_state == "LIVE" else link_state.replace("_", " ")
+        last_tel_txt = (
+            f"{str(live_tel.get('autopilot_type') or 'MAVLINK')} · {hb_age:.1f}s ago"
+            if hb_age is not None
+            else ("Listening…" if snap.get("active") else "Disconnected")
+        )
+    else:
+        state_txt = "EN ROUTE" if playing else ("COMPLETED" if is_done else "PAUSED")
+        phase_txt = "RETURN" if progress_pct >= 92.0 else ("LAUNCH" if view_frame <= min_frame else "SURVEY")
+        callout_status = (
+            ("ON PATROL (SIM)" if is_sim else "ON SURVEY")
+            if playing
+            else ("COMPLETED" if is_done else ("PAUSED (SIM)" if is_sim else "PAUSED"))
+        )
+        last_tel_txt = f"t={t_now:.1f}s · F{view_frame}/{max_frame}"
 
     # Strict honest telemetry policy: real live hardware first, else SIM (if legacy), else honest N/A
     if is_live_hw:
@@ -546,28 +682,39 @@ def build_hud_payload(
             if (batt_pct is not None and batt_v is not None)
             else (f"{float(batt_pct):.0f}%" if batt_pct is not None else "N/A")
         )
-        cmd_armed = bool(live_snapshot.get("live_commands_armed", False)) if live_snapshot else False
-        fmode = str(live_tel.get("flight_mode") or "CONNECTED")
+        cmd_armed = bool(snap.get("live_commands_armed", False)) and (link_state == "LIVE")
+        fmode = str(live_tel.get("flight_mode") or (link_state if live_only else "CONNECTED"))
+        rf_agl = live_tel.get("rangefinder_agl_m")
+        cam_mode = str(live_tel.get("camera_mode") or "NADIR")
+        extra_hor = f" · RF {float(rf_agl):.1f}m" if rf_agl is not None else ""
         avionics = {
             "battery": batt_txt,
             "rc_override": "ARMED" if cmd_armed else "LOCKED (READ-ONLY)",
             "rc_active": cmd_armed,
             "control_mode": fmode,
-            "ctrl_active": True,
-            "roll_deg": 0.0,
-            "horizon_caption": f"GIMBAL {pitch:.0f}° · {fmode}",
+            "ctrl_active": link_state == "LIVE",
+            "roll_deg": round(float(live_tel.get("roll", 0.0)), 1),
+            "horizon_caption": f"GIMBAL {pitch:.0f}° · {cam_mode}{extra_hor}",
             "switches": {
-                "NAV": bool(live_snapshot.get("has_gps_fix", False)) if live_snapshot else False,
-                "ALT": alt > 0.5,
-                "SPD": True,
-                "HDG": True,
+                "NAV": has_live_gps and (link_state == "LIVE"),
+                "ALT": alt > 0.5 and (link_state == "LIVE"),
+                "SPD": float(live_tel.get("ground_speed_mps") or 0.0) > 0.2,
+                "HDG": link_state == "LIVE",
                 "RTL": "RTL" in fmode.upper() or "RETURN" in fmode.upper(),
             },
-            "switch_tooltip": f"Live telemetry ({live_snapshot.get('protocol', 'mavlink')})",
+            "switch_tooltip": f"Live telemetry ({snap.get('protocol', 'mavlink')} · {link_state})",
         }
-        proto_lbl = str((live_snapshot or {}).get("protocol", "MAVLINK")).upper()
-        rf_link = f"LIVE {proto_lbl}"
-        rf_state = "ok"
+        proto_lbl = str(snap.get("protocol", "MAVLINK")).upper()
+        if link_state == "LIVE":
+            rf_link, rf_state = f"LIVE {proto_lbl}", "ok"
+        elif link_state == "STALE":
+            rf_link, rf_state = f"STALE ({snap.get('heartbeat_age_s', '?')}s)", "warn"
+        elif link_state == "LINK_LOST":
+            rf_link, rf_state = "LINK LOST", "err"
+        elif link_state == "AWAITING_HEARTBEAT":
+            rf_link, rf_state = "LISTENING", "off"
+        else:
+            rf_link, rf_state = "OFFLINE", "off"
     elif is_sim:
         sim_batt = max(35, int(round(96.0 - 0.38 * progress_pct)))
         roll_deg = 0.0
@@ -615,9 +762,39 @@ def build_hud_payload(
         rf_link = "CONNECTED" if drone_connected else "OFFLINE"
         rf_state = "ok" if drone_connected else "off"
 
-    rem_m = float(route_dist.get("remaining_m", 0.0))
-    comp_m = float(route_dist.get("completed_m", 0.0))
-    tot_m = float(route_dist.get("total_m", 0.0))
+    if live_only:
+        flown_m = float(snap.get("distance_flown_m", 0.0))
+        elapsed_s = float(snap.get("session_elapsed_s", 0.0))
+        spd_mps = float(live_tel.get("ground_speed_mps") or 0.0)
+        rem_m = 0.0
+        comp_m = flown_m
+        tot_m = flown_m
+        mission_block = {
+            "progress_pct": 100.0 if (link_state == "LIVE" and has_live_gps) else 0.0,
+            "state": state_txt,
+            "phase": phase_txt,
+            "next_wp": next_wp if milestones else "LIVE",
+            "remaining_m": rem_m,
+            "remaining_text": f"{spd_mps:.1f} m/s",
+            "distance_text": f"{flown_m:,.1f} m flown",
+            "bearing_deg": round(float(bearing), 1),
+            "elapsed_text": fmt_duration(elapsed_s),
+        }
+    else:
+        rem_m = float(route_dist.get("remaining_m", 0.0))
+        comp_m = float(route_dist.get("completed_m", 0.0))
+        tot_m = float(route_dist.get("total_m", 0.0))
+        mission_block = {
+            "progress_pct": round(float(progress_pct), 1),
+            "state": state_txt,
+            "phase": phase_txt,
+            "next_wp": next_wp,
+            "remaining_m": rem_m,
+            "remaining_text": f"{rem_m:,.1f} m",
+            "distance_text": f"{comp_m:,.0f} / {tot_m:,.0f} m",
+            "bearing_deg": round(float(bearing), 1),
+            "elapsed_text": f"{fmt_duration(t_now)} / {fmt_duration(t_end)}",
+        }
 
     return {
         "theme": "light" if str(hud_theme).lower() == "light" else "dark",
@@ -638,6 +815,8 @@ def build_hud_payload(
             "alt": alt,
             "yaw": yaw,
             "pitch": pitch,
+            "valid": bool(drone_valid),
+            "stale": bool(drone_stale),
         },
         "completed_path": completed_path,
         "remaining_path": remaining_path,
@@ -651,21 +830,15 @@ def build_hud_payload(
         "callout": {
             "aircraft_id": str(aircraft_id or "SCOUT-01").replace("_", "-"),
             "status": callout_status,
-            "last_telemetry": f"t={t_now:.1f}s · F{view_frame}/{max_frame}",
+            "last_telemetry": last_tel_txt,
             "rf_link": rf_link,
             "rf_state": rf_state,
-            "targets_summary": f"{len(hud_targets)} panels · {int(defect_cnt)} anomalies",
+            "targets_summary": (
+                f"{len(hud_targets)} synced panels · {int(defect_cnt)} anomalies"
+                if live_only
+                else f"{len(hud_targets)} panels · {int(defect_cnt)} anomalies"
+            ),
         },
-        "mission": {
-            "progress_pct": round(float(progress_pct), 1),
-            "state": state_txt,
-            "phase": phase_txt,
-            "next_wp": next_wp,
-            "remaining_m": rem_m,
-            "remaining_text": f"{rem_m:,.1f} m",
-            "distance_text": f"{comp_m:,.0f} / {tot_m:,.0f} m",
-            "bearing_deg": round(float(bearing), 1),
-            "elapsed_text": f"{fmt_duration(t_now)} / {fmt_duration(t_end)}",
-        },
+        "mission": mission_block,
         "avionics": avionics,
     }

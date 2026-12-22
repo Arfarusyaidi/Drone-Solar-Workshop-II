@@ -44,6 +44,7 @@ DARK_PALETTE: Dict[str, str] = {
 # Canonical data source values (kept backwards-compatible with existing tests & session_state)
 MODE_REAL = "Real pipeline output"
 MODE_LIVE = "Live image inference"
+MODE_LIVE_TELEMETRY = "Live drone telemetry (real-time)"
 MODE_LEGACY = "Legacy CSV replay (simulated)"
 
 # Operating Mode badge definitions: (Display Tag, Badge Color, Material Icon, Short Explanation)
@@ -59,6 +60,12 @@ OPERATING_MODES: Dict[str, Tuple[str, str, str, str]] = {
         "blue",
         ":material/photo_camera:",
         "Live uploaded aerial imagery processed via YOLO26n → Module B",
+    ),
+    MODE_LIVE_TELEMETRY: (
+        "LIVE TELEMETRY",
+        "green",
+        ":material/sensors:",
+        "Real-time MAVLink / HTTP vehicle telemetry & live breadcrumb map (no dataset replay)",
     ),
     MODE_LEGACY: (
         "SIMULATION",

@@ -31,6 +31,38 @@ if MOD_C_DIR.is_dir() and str(MOD_C_DIR) not in sys.path:
 import drone_hal as DH  # noqa: E402
 
 
+LIVE_HEARTBEAT_FRESH_S = 3.0
+LIVE_HEARTBEAT_STALE_S = 10.0
+MIN_TRACK_STEP_M = 0.15
+
+
+def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    rlat1, rlon1 = math.radians(lat1), math.radians(lon1)
+    rlat2, rlon2 = math.radians(lat2), math.radians(lon2)
+    dlat, dlon = rlat2 - rlat1, rlon2 - rlon1
+    h = math.sin(dlat / 2.0) ** 2 + math.cos(rlat1) * math.cos(rlat2) * math.sin(dlon / 2.0) ** 2
+    return 2.0 * 6_371_000.0 * math.asin(min(1.0, math.sqrt(max(0.0, h))))
+
+
+def classify_link_state(active: bool, last_heartbeat_ts: Any, *, now: Optional[float] = None) -> Tuple[str, Optional[float]]:
+    """Classify MAVLink/HTTP heartbeat freshness into OFFLINE / AWAITING_HEARTBEAT / LIVE / STALE / LINK_LOST."""
+    if not active:
+        return "OFFLINE", None
+    try:
+        hb_ts = float(last_heartbeat_ts or 0.0)
+    except Exception:
+        hb_ts = 0.0
+    if hb_ts <= 0.0:
+        return "AWAITING_HEARTBEAT", None
+    ref = time.time() if now is None else float(now)
+    age_s = max(0.0, ref - hb_ts)
+    if age_s <= LIVE_HEARTBEAT_FRESH_S:
+        return "LIVE", round(age_s, 2)
+    if age_s <= LIVE_HEARTBEAT_STALE_S:
+        return "STALE", round(age_s, 2)
+    return "LINK_LOST", round(age_s, 2)
+
+
 class _LiveLinkManager:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -41,7 +73,9 @@ class _LiveLinkManager:
         self._live_commands_armed: bool = False
         self._connected_since: float = 0.0
         self._last_error: str = ""
-        self._track: Deque[Tuple[float, float, float]] = deque(maxlen=1500)  # (lon, lat, alt)
+        self._track: Deque[Tuple[float, float, float, float]] = deque(maxlen=1500)  # (lon, lat, alt_m, ts_s)
+        self._home_lonlat: Optional[Tuple[float, float]] = None
+        self._distance_flown_m: float = 0.0
 
     def _close_locked(self) -> None:
         if self._transport is not None:
@@ -54,6 +88,15 @@ class _LiveLinkManager:
         self._endpoint = ""
         self._connected_since = 0.0
         self._track.clear()
+        self._home_lonlat = None
+        self._distance_flown_m = 0.0
+
+    def clear_track(self) -> None:
+        """Clear the live breadcrumb trail and flown distance without closing the active link."""
+        with self._lock:
+            self._track.clear()
+            self._home_lonlat = None
+            self._distance_flown_m = 0.0
 
     def connect(
         self,
@@ -108,6 +151,31 @@ class _LiveLinkManager:
             if self._transport is not None:
                 self._transport.live_commands_armed = self._live_commands_armed
 
+    def _link_state_locked(
+        self,
+        tr: Optional[DH.DroneTransport],
+        tel: Optional[DH.DroneTelemetry] = None,
+        summary: Optional[Mapping[str, Any]] = None,
+    ) -> Tuple[str, Optional[float]]:
+        if tr is None:
+            return "OFFLINE", None
+        if tel is None:
+            tel = tr.latest_telemetry()
+        hb_ts = getattr(tel, "heartbeat_ts", 0.0)
+        if hb_ts and float(hb_ts) > 0.0:
+            return classify_link_state(True, hb_ts)
+        if summary is None:
+            summary = tel.to_summary_dict()
+        hb_age = summary.get("heartbeat_age_s")
+        if hb_age is not None:
+            age_f = max(0.0, float(hb_age))
+            if age_f <= LIVE_HEARTBEAT_FRESH_S:
+                return "LIVE", round(age_f, 2)
+            if age_f <= LIVE_HEARTBEAT_STALE_S:
+                return "STALE", round(age_f, 2)
+            return "LINK_LOST", round(age_f, 2)
+        return classify_link_state(True, summary.get("last_heartbeat_ts") or summary.get("heartbeat_ts"))
+
     def snapshot(self) -> Dict[str, Any]:
         with self._lock:
             tr = self._transport
@@ -120,23 +188,38 @@ class _LiveLinkManager:
                 return {
                     "active": False,
                     "connected": False,
+                    "link_state": "OFFLINE",
+                    "heartbeat_age_s": None,
                     "protocol": "offline",
                     "endpoint": "",
                     "baud": baud,
                     "live_commands_armed": False,
                     "has_gps_fix": False,
                     "telemetry": {},
+                    "home_lonlat": None,
+                    "home_latlon": None,
                     "track_lonlat": [],
+                    "track_latlon": [],
+                    "track_alt_m": [],
+                    "distance_flown_m": 0.0,
+                    "session_elapsed_s": 0.0,
+                    "effective_agl_m": 0.0,
                     "last_error": last_err,
                 }
 
+            now = time.time()
             tel = tr.latest_telemetry()
             summary = tel.to_summary_dict()
-            connected = bool(summary.get("connected", False))
+            link_state, hb_age_s = self._link_state_locked(tr, tel, summary)
+            connected = bool(summary.get("connected", False)) or link_state == "LIVE"
+            if link_state == "LINK_LOST":
+                connected = False
 
             lat = summary.get("latitude")
             lon = summary.get("longitude")
-            alt = summary.get("altitude_m")
+            eff_agl = float(tel.effective_agl_m()) if hasattr(tel, "effective_agl_m") else float(summary.get("altitude_m") or 0.0)
+            if not math.isfinite(eff_agl):
+                eff_agl = 0.0
             has_gps = (
                 lat is not None
                 and lon is not None
@@ -144,23 +227,40 @@ class _LiveLinkManager:
                 and math.isfinite(float(lon))
                 and (abs(float(lat)) > 1e-5 or abs(float(lon)) > 1e-5)
             )
-            if connected and has_gps:
-                pt = (float(lon), float(lat), float(alt) if alt is not None else 0.0)
-                if not self._track or (
-                    abs(self._track[-1][0] - pt[0]) > 1e-7 or abs(self._track[-1][1] - pt[1]) > 1e-7
-                ):
+            if link_state == "LIVE" and has_gps:
+                f_lon, f_lat = float(lon), float(lat)
+                if self._home_lonlat is None:
+                    self._home_lonlat = (f_lon, f_lat)
+                pt = (f_lon, f_lat, eff_agl, now)
+                if not self._track:
                     self._track.append(pt)
+                else:
+                    prev_lon, prev_lat = self._track[-1][0], self._track[-1][1]
+                    step_m = _haversine_m(prev_lat, prev_lon, f_lat, f_lon)
+                    if step_m >= MIN_TRACK_STEP_M:
+                        self._track.append(pt)
+                        self._distance_flown_m += step_m
 
+            elapsed_s = max(0.0, now - self._connected_since) if self._connected_since > 0.0 else 0.0
             return {
                 "active": True,
                 "connected": connected,
+                "link_state": link_state,
+                "heartbeat_age_s": hb_age_s,
                 "protocol": proto,
                 "endpoint": ep,
                 "baud": baud,
                 "live_commands_armed": armed,
                 "has_gps_fix": has_gps,
                 "telemetry": summary,
+                "home_lonlat": [self._home_lonlat[0], self._home_lonlat[1]] if self._home_lonlat else None,
+                "home_latlon": [self._home_lonlat[1], self._home_lonlat[0]] if self._home_lonlat else None,
                 "track_lonlat": [[p[0], p[1]] for p in self._track],
+                "track_latlon": [[p[1], p[0]] for p in self._track],
+                "track_alt_m": [round(float(p[2]), 2) for p in self._track],
+                "distance_flown_m": round(float(self._distance_flown_m), 1),
+                "session_elapsed_s": round(float(elapsed_s), 1),
+                "effective_agl_m": round(float(eff_agl), 2),
                 "last_error": last_err,
             }
 
@@ -168,6 +268,9 @@ class _LiveLinkManager:
         with self._lock:
             if self._transport is None:
                 return False, "No live drone transport connected."
+            state, age = self._link_state_locked(self._transport)
+            if state != "LIVE":
+                return False, f"Pause blocked: link state is {state} (heartbeat age {age}s; requires LIVE ≤ {LIVE_HEARTBEAT_FRESH_S:.0f}s)."
             self._transport.live_commands_armed = self._live_commands_armed
             return self._transport.send_pause()
 
@@ -175,6 +278,9 @@ class _LiveLinkManager:
         with self._lock:
             if self._transport is None:
                 return False, "No live drone transport connected."
+            state, age = self._link_state_locked(self._transport)
+            if state != "LIVE":
+                return False, f"RTH blocked: link state is {state} (heartbeat age {age}s; requires LIVE ≤ {LIVE_HEARTBEAT_FRESH_S:.0f}s)."
             self._transport.live_commands_armed = self._live_commands_armed
             return self._transport.send_rth()
 
@@ -182,6 +288,9 @@ class _LiveLinkManager:
         with self._lock:
             if self._transport is None:
                 return False, "No live drone transport connected."
+            state, age = self._link_state_locked(self._transport)
+            if state != "LIVE":
+                return False, f"Mission upload blocked: link state is {state} (heartbeat age {age}s; requires LIVE ≤ {LIVE_HEARTBEAT_FRESH_S:.0f}s)."
             self._transport.live_commands_armed = self._live_commands_armed
             return self._transport.upload_mission(waypoints)
 
@@ -233,6 +342,10 @@ def set_live_commands_armed(armed: bool) -> None:
 
 def get_live_snapshot() -> Dict[str, Any]:
     return _MANAGER.snapshot()
+
+
+def clear_live_track() -> None:
+    _MANAGER.clear_track()
 
 
 def send_live_pause() -> Tuple[bool, str]:

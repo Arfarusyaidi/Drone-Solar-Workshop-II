@@ -55,6 +55,7 @@ import pipeline_adapter as PA
 from views.design_system import (
     MODE_LEGACY,
     MODE_LIVE,
+    MODE_LIVE_TELEMETRY,
     MODE_REAL,
     NAV_PAGES,
     PAGE_CONTROL,
@@ -188,6 +189,14 @@ health_summary = summarize_health(health)
 last_updated = str(health.get("latest_output_update") or health.get("checked_at") or "Not available")
 site_name = str(st.session_state.get("plan_site_name") or "UTeM Solar Farm")
 
+# Apply deferred mode/page switches before sidebar widgets are instantiated
+_pending_mode = st.session_state.pop("_pending_data_source_mode", None)
+if _pending_mode in (MODE_REAL, MODE_LIVE_TELEMETRY, MODE_LIVE, MODE_LEGACY):
+    st.session_state["data_source_mode"] = _pending_mode
+_pending_page = st.session_state.pop("_pending_nav_page", None)
+if _pending_page in NAV_PAGES:
+    st.session_state["nav_page"] = _pending_page
+
 page, mode = render_sidebar_navigation(last_updated=last_updated, site_name=site_name)
 
 # --------------------------------------------------------------------------- #
@@ -199,7 +208,16 @@ data_ready = True
 data_missing_msg: Optional[str] = None
 active_out_dir: Optional[Path] = None
 
-if mode == MODE_REAL:
+if mode == MODE_LIVE_TELEMETRY:
+    # Real-time vehicle telemetry mode operates cleanly with or without outputs/ on disk
+    active_out_dir = PA.resolve_output_dir(st.session_state.get("active_dataset_profile"))
+    if st.session_state.get("mc_live_show_detections", False) and not PA.missing_outputs(active_out_dir):
+        try:
+            ctx = _load_real(str(active_out_dir), PA.output_signature(active_out_dir))
+        except Exception:
+            ctx = None
+    data_ready = True
+elif mode == MODE_REAL:
     active_out_dir = PA.resolve_output_dir(st.session_state.get("active_dataset_profile"))
     missing = PA.missing_outputs(active_out_dir)
     if missing:
@@ -224,7 +242,30 @@ else:
         data_missing_msg = f"Missing legacy CSV file: {exc.filename}"
 
 # Build frame tables when active dataset is loaded
-if data_ready:
+if mode == MODE_LIVE_TELEMETRY:
+    gt_df = ctx.gt_df if ctx is not None else pd.DataFrame()
+    tel_df = pd.DataFrame()
+    det_df = ctx.det_df if ctx is not None else pd.DataFrame()
+    cat_df = ctx.cat_df if ctx is not None else pd.DataFrame()
+    real = ctx is not None
+    polygons = ctx.polygons if ctx is not None else None
+    geo_state = ctx.geo_state if ctx is not None else None
+    summary = ctx.summary if ctx is not None else None
+    constraints = ctx.constraints if ctx is not None else None
+    geojson_raw = ctx.geojson_raw if ctx is not None else None
+    events = ctx.events if ctx is not None else []
+    images = ctx.images if ctx is not None else {}
+    image_size = ctx.image_size if ctx is not None else None
+    frames_with_imagery = sorted({int(p["frame_id"]) for p in ctx.packets}) if ctx is not None else []
+    min_frame = max_frame = view_frame = row_pos = 0
+    progress_pct = t_now = t_end = 0.0
+    current_tel = pd.Series(dtype="float64")
+    cur_packet = None
+    source_label = "Real-time MAVLink / HTTP vehicle link"
+    source_badge, source_color = "LIVE TELEMETRY", "green"
+    route_distances = {"completed_m": 0.0, "remaining_m": 0.0, "total_m": 0.0}
+    latest_drone_pos = None
+elif data_ready:
     if legacy is not None:
         gt_df, tel_df, det_df, cat_df = legacy
         real = False
@@ -287,31 +328,43 @@ else:
 
 # Expose lightweight read-only operational context in session_state for cross-page access
 live_snap = LLS.get_live_snapshot()
-if live_snap.get("active"):
-    # Refresh health immediately when a live drone link is active so badges stay real-time
-    health = HS.collect_system_health()
 
 mission_id = str((geo_state or {}).get("mission_id") or st.session_state.get("mc_mission_id") or "REAL_001")
 playing = bool(st.session_state.get("playing", False))
+live_link_state = str(live_snap.get("link_state") or "OFFLINE")
 mission_status = (
     "Waiting for data"
     if not data_ready
-    else ("Playing" if playing else ("Completed" if view_frame >= max_frame and max_frame > min_frame else "Ready"))
+    else (
+        f"LIVE ({(live_snap.get('telemetry') or {}).get('flight_mode', live_link_state)})"
+        if mode == MODE_LIVE_TELEMETRY and live_snap.get("active")
+        else ("Standby (Live Map)" if mode == MODE_LIVE_TELEMETRY else ("Playing" if playing else ("Completed" if view_frame >= max_frame and max_frame > min_frame else "Ready")))
+    )
 )
 drone_comp_status = str(((health.get("components") or {}).get("Drone / GNSS Link") or {}).get("status", "Offline"))
-drone_connected = bool(live_snap.get("connected")) or (
+drone_connected = (live_link_state == "LIVE") or bool(live_snap.get("connected")) or (
     "connected" in drone_comp_status.lower() or "online" in drone_comp_status.lower()
 )
 
 # When a real live drone link has a valid GPS fix, override active drone telemetry & location honestly
-if live_snap.get("connected") and live_snap.get("has_gps_fix"):
+if live_snap.get("active") and live_snap.get("has_gps_fix") and live_link_state in ("LIVE", "STALE"):
     lt = live_snap.get("telemetry") or {}
     live_lat = float(lt["latitude"])
     live_lon = float(lt["longitude"])
-    live_alt = float(lt["altitude_m"]) if lt.get("altitude_m") is not None else 0.0
+    live_alt = float(live_snap.get("effective_agl_m", lt.get("altitude_m") or 0.0))
     live_yaw = float(lt.get("yaw", 0.0))
     live_gpitch = float(lt.get("gimbal_pitch", -90.0))
-    if not current_tel.empty:
+    if current_tel.empty:
+        current_tel = pd.Series(
+            {
+                "Telemetry_Lat": live_lat,
+                "Telemetry_Lon": live_lon,
+                "Telemetry_Alt_AGL_m": live_alt,
+                "Drone_Yaw_deg": live_yaw,
+                "Gimbal_Pitch_deg": live_gpitch,
+            }
+        )
+    else:
         current_tel = current_tel.copy()
         current_tel["Telemetry_Lat"] = live_lat
         current_tel["Telemetry_Lon"] = live_lon
@@ -324,8 +377,22 @@ if live_snap.get("connected") and live_snap.get("has_gps_fix"):
         "alt": live_alt,
         "yaw": live_yaw,
     }
-    mission_status = f"LIVE ({lt.get('flight_mode', 'CONNECTED')})"
-    source_badge, source_color = "LIVE DRONE", "green"
+    if live_link_state == "LIVE":
+        mission_status = f"LIVE ({lt.get('flight_mode', 'CONNECTED')})"
+        source_badge, source_color = "LIVE DRONE", "green"
+    else:
+        mission_status = f"STALE ({live_snap.get('heartbeat_age_s', '?')}s)"
+        source_badge, source_color = "LINK STALE", "orange"
+elif mode == MODE_LIVE_TELEMETRY:
+    if live_link_state == "LINK_LOST":
+        source_badge, source_color = "LINK LOST", "red"
+        mission_status = "LINK LOST"
+    elif live_link_state == "AWAITING_HEARTBEAT":
+        source_badge, source_color = "LISTENING", "blue"
+        mission_status = "Awaiting Heartbeat"
+    elif live_snap.get("active") and not live_snap.get("has_gps_fix"):
+        source_badge, source_color = "NO GPS FIX", "orange"
+        mission_status = "Waiting 3D GPS Fix"
 
 alerts = build_operational_alerts(
     mode=mode,
@@ -337,6 +404,7 @@ alerts = build_operational_alerts(
     geo_state=geo_state,
     pipeline_warnings=(ctx.warnings if ctx is not None else []),
     health=health,
+    live_snapshot=live_snap,
 )
 
 st.session_state["_ctx_health"] = health
@@ -538,9 +606,16 @@ if data_ready and page == PAGE_CONTROL and st.session_state.get("playing"):
     _replay_autoplay_ticker()
 
 # --------------------------------------------------------------------------- #
-# Non-blocking Live Drone Telemetry 1 Hz Ticker (active ONLY when link is open)
+# Non-blocking Live Drone Telemetry 1 Hz Ticker (only outside Mission Control's
+# dedicated scoped @st.fragment live viewport, so the live map never flickers)
 # --------------------------------------------------------------------------- #
-if live_snap.get("active") and st.session_state.get("hal_live_auto_refresh", True) and not st.session_state.get("playing"):
+_mc_owns_live_fragment = (page == PAGE_CONTROL and mode == MODE_LIVE_TELEMETRY)
+if (
+    live_snap.get("active")
+    and st.session_state.get("hal_live_auto_refresh", True)
+    and not st.session_state.get("playing")
+    and not _mc_owns_live_fragment
+):
     @st.fragment(run_every=1.0)
     def _live_telemetry_ticker() -> None:
         if st.session_state.pop("_live_tick_skip_first", False):

@@ -1,0 +1,67 @@
+# ============================================================================
+# D-Robotics RDK X5 — mavlink-routerd v4 Bonded Telemetry Configuration
+# ============================================================================
+# Deploy on RDK X5 (Ubuntu 22.04):
+#   sudo cp pipeline/rdk_x5_mavlink_router.conf.example /etc/mavlink-router/main.conf
+#   sudo systemctl enable --now mavlink-router
+#
+# Architecture (Drone-Solar-Workshop-II Phase A & Phase B):
+#   [Autopilot FC (ArduPilot / PX4 + GPS M10 + Rangefinder + Optical Flow)]
+#         |  UART (/dev/ttyS1 @ 921600)
+#         v
+#   [RDK X5 mavlink-routerd]  (Group = gcs_bonded, DeDuplicationPeriod = 20 ms)
+#         |---> [mLRS LoRa 2.4GHz/915MHz] (/dev/ttyUSB0 @ 115200, mavlinkx, rate-filtered)
+#         |---> [Cellular / Tailscale VPN] (UDP -> Offboard Jetson Orin Nano / Laptop GCS :14550)
+#         |---> [Local Onboard Companion]  (UDP -> 127.0.0.1:14540 for Phase B stop_and_scan_controller.py)
+#         +---> [Local / Remote QGC]       (UDP -> 100.x.y.z:14551 alongside Streamlit Mission Control)
+# ============================================================================
+
+[General]
+TcpServerPort = 5760
+ReportStats = false
+MavlinkDialect = auto
+# Deduplicate identical MAVLink 2 packets arriving across bonded mLRS + Cellular/Tailscale links (ms)
+DeDuplicationPeriod = 20
+# Record onboard .tlog telemetry whenever the vehicle is armed
+Log = /var/log/mavlink-router
+LogMode = while-armed
+MinFreeSpace = 536870912
+MaxLogFiles = 50
+
+# 1. Autopilot Flight Controller UART (ArduPilot SERIALx_PROTOCOL=2 / PX4 MAV_1_CONFIG)
+[UartEndpoint flight_controller]
+Device = /dev/ttyS1
+Baud = 921600
+FlowControl = false
+
+# 2. mLRS LoRa Telemetry Link (enable Rx Ser Link Mode = mavlinkx in mLRS Lua/CLI)
+# AllowMsgIdOut throttles LoRa (~3-5 kB/s) to essential Stop-and-Scan + safety messages:
+#   0=HEARTBEAT, 1=SYS_STATUS, 24=GPS_RAW_INT, 30=ATTITUDE, 33=GLOBAL_POSITION_INT,
+#   42=MISSION_CURRENT, 47=MISSION_ACK, 74=VFR_HUD, 76=COMMAND_LONG, 77=COMMAND_ACK,
+#   106=OPTICAL_FLOW_RAD, 132=DISTANCE_SENSOR (downward AGL), 253=STATUSTEXT,
+#   285=GIMBAL_DEVICE_ATTITUDE_STATUS
+[UartEndpoint mlrs_rf_link]
+Device = /dev/ttyUSB0
+Baud = 115200
+Group = gcs_bonded
+AllowMsgIdOut = 0,1,24,30,33,42,47,74,76,77,106,132,253,285
+
+# 3. Offboard Jetson Orin Nano / Laptop GCS over Tailscale WireGuard Mesh (Phase A AI + Streamlit GCS)
+# Replace 100.64.0.10 with your Jetson / Laptop Tailscale IP (`tailscale ip -4`)
+[UdpEndpoint tailscale_jetson_gcs]
+Mode = Normal
+Address = 100.64.0.10
+Port = 14550
+Group = gcs_bonded
+
+# 4. QGroundControl Fan-Out (optional parallel flight deck alongside Streamlit GCS)
+[UdpEndpoint qgroundcontrol_fanout]
+Mode = Normal
+Address = 100.64.0.10
+Port = 14551
+
+# 5. Local Onboard Loopback (Phase B: `stop_and_scan_controller.py --backend rdk_x5_bpu --mavlink udp:127.0.0.1:14540`)
+[UdpEndpoint local_rdk_companion]
+Mode = Normal
+Address = 127.0.0.1
+Port = 14540

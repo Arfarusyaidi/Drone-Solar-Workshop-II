@@ -318,12 +318,14 @@ function clonePts(arr) {
   return (arr || []).map((p) => [Number(p[0]), Number(p[1])]);
 }
 
-function makeDroneIcon(L, yawDeg) {
+function makeDroneIcon(L, yawDeg, isStale) {
+  const fill = isStale ? "#D97706" : "#2563EB";
+  const halo = isStale ? "rgba(217,119,6,0.20)" : "rgba(37,99,235,0.18)";
   const html = `
-    <div style="width:36px;height:36px;display:flex;align-items:center;justify-content:center;transform:rotate(${yawDeg}deg);">
+    <div style="width:36px;height:36px;display:flex;align-items:center;justify-content:center;transform:rotate(${yawDeg}deg);opacity:${isStale ? 0.72 : 1};">
       <svg width="32" height="32" viewBox="-18 -18 36 36">
-        <circle r="15" fill="rgba(37,99,235,0.18)" stroke="#2563EB" stroke-width="1.5"/>
-        <polygon points="0,-13 9,10 0,5 -9,10" fill="#2563EB" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round"/>
+        <circle r="15" fill="${halo}" stroke="${fill}" stroke-width="1.5"/>
+        <polygon points="0,-13 9,10 0,5 -9,10" fill="${fill}" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round"/>
       </svg>
     </div>`;
   return L.divIcon({ className: "", html, iconSize: [36, 36], iconAnchor: [18, 18] });
@@ -393,13 +395,20 @@ export default function (component) {
       redoStack: [],
       waypoints: [],
       lastDataSig: "",
-      lastSiteSig: "",
+      lastFocusSeq: Number(data.focus_seq || 0),
       didInitialFit: false,
+      userPanned: false,
+      lastFollowDrone: Boolean(data.follow_drone),
       setTriggerValue,
       latestData: data,
     };
     INSTANCES.set(parentElement, state);
   }
+  const nextFollow = Boolean(data.follow_drone);
+  if (nextFollow && !state.lastFollowDrone) {
+    state.userPanned = false;
+  }
+  state.lastFollowDrone = nextFollow;
   state.setTriggerValue = setTriggerValue;
   state.latestData = data;
 
@@ -684,37 +693,56 @@ export default function (component) {
       boundsPts.push([t.lat, t.lon]);
     });
 
-    // 6. Drone Position & Heading Arrow
+    // 5b. Explicit Live Launch / Home Marker (H) when provided without a >=2-pt path yet
+    if (
+      Array.isArray(d.home_point) &&
+      d.home_point.length >= 2 &&
+      Number.isFinite(Number(d.home_point[0])) &&
+      Number.isFinite(Number(d.home_point[1])) &&
+      completed.length < 2
+    ) {
+      const hp = [Number(d.home_point[0]), Number(d.home_point[1])];
+      L.marker(hp, { icon: makeWpIcon(L, "H", "TAKEOFF") })
+        .bindTooltip("Launch / Home (H)", { direction: "top" })
+        .addTo(state.layerGroup);
+      boundsPts.push(hp);
+    }
+
+    // 6. Drone Position & Heading Arrow (suppressed when d.drone is null / no 3D GPS fix)
     if (d.drone && Number.isFinite(d.drone.lat) && Number.isFinite(d.drone.lon)) {
+      const isStale = Boolean(d.drone.stale);
       const dm = L.marker([d.drone.lat, d.drone.lon], {
-        icon: makeDroneIcon(L, Number(d.drone.yaw || 0)),
+        icon: makeDroneIcon(L, Number(d.drone.yaw || 0), isStale),
         zIndexOffset: 1000,
       });
       dm.bindTooltip(
-        `Drone · Alt ${Number(d.drone.alt || 0).toFixed(1)} m · Heading ${Number(d.drone.yaw || 0).toFixed(0)}°`,
+        `${isStale ? "Drone (STALE)" : "Drone"} · Alt ${Number(d.drone.alt || 0).toFixed(1)} m · Heading ${Number(d.drone.yaw || 0).toFixed(0)}°`,
         { direction: "top" }
       );
       dm.addTo(state.layerGroup);
       boundsPts.push([d.drone.lat, d.drone.lon]);
-      if (d.follow_drone) {
+      if (d.follow_drone && !state.userPanned) {
         map.panTo([d.drone.lat, d.drone.lon], { animate: false });
       }
     }
 
-    // Fit bounds on initial mount or explicit site jump
-    const siteSig = `${d.center_lat}|${d.center_lon}|${d.zoom}|${d.focus_seq || 0}`;
+    // Fit bounds on initial mount or explicit focus_seq site jump only (never hijack manual pan on 1 Hz ticks)
+    const curFocusSeq = Number(d.focus_seq || 0);
     if (!state.didInitialFit) {
       if (d.focus_point && Number.isFinite(d.focus_point[0])) {
         map.setView(d.focus_point, Number(d.zoom || 19));
       } else if (boundsPts.length >= 2) {
         map.fitBounds(L.latLngBounds(boundsPts), { padding: [36, 36], maxZoom: 20 });
+      } else if (d.drone && Number.isFinite(d.drone.lat) && Number.isFinite(d.drone.lon)) {
+        map.setView([Number(d.drone.lat), Number(d.drone.lon)], Number(d.zoom || 19));
       } else {
         map.setView([Number(d.center_lat || 2.2), Number(d.center_lon || 102.25)], Number(d.zoom || 18));
       }
       state.didInitialFit = true;
-      state.lastSiteSig = siteSig;
-    } else if (siteSig !== state.lastSiteSig) {
-      state.lastSiteSig = siteSig;
+      state.lastFocusSeq = curFocusSeq;
+    } else if (curFocusSeq !== state.lastFocusSeq) {
+      state.lastFocusSeq = curFocusSeq;
+      state.userPanned = false;
       if (d.focus_point && Number.isFinite(d.focus_point[0])) {
         map.setView(d.focus_point, Number(d.zoom || 19));
       } else {
@@ -787,6 +815,7 @@ export default function (component) {
     }
     if (bDrone) {
       bDrone.onclick = () => {
+        state.userPanned = false;
         const dr = state.latestData.drone;
         if (state.map && dr && Number.isFinite(dr.lat)) state.map.setView([dr.lat, dr.lon], Math.max(state.map.getZoom(), 19));
       };
@@ -915,6 +944,9 @@ export default function (component) {
         }
         state.layerGroup = L.layerGroup().addTo(map);
         state.editGroup = L.layerGroup().addTo(map);
+        map.on("dragstart", () => {
+          state.userPanned = true;
+        });
         map.on("click", (ev) => {
           const lat = Number(ev.latlng.lat.toFixed(7));
           const lon = Number(ev.latlng.lng.toFixed(7));
@@ -969,6 +1001,7 @@ def render_geographical_map(
     center_lon: float = 102.2500,
     zoom: int = 18,
     drone: Optional[Mapping[str, Any]] = None,
+    home_point: Optional[Sequence[float]] = None,
     completed_path: Optional[Sequence[Sequence[float]]] = None,
     remaining_path: Optional[Sequence[Sequence[float]]] = None,
     aoi_polygon: Optional[Sequence[Sequence[float]]] = None,
@@ -999,6 +1032,7 @@ def render_geographical_map(
         "center_lon": float(center_lon),
         "zoom": int(zoom),
         "drone": dict(drone) if drone else None,
+        "home_point": [float(home_point[0]), float(home_point[1])] if (home_point and len(home_point) >= 2) else None,
         "completed_path": list(completed_path or []),
         "remaining_path": list(remaining_path or []),
         "aoi_polygon": list(aoi_polygon or []),

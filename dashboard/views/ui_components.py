@@ -24,6 +24,7 @@ import pipeline_adapter as PA
 from views.design_system import (
     MODE_LEGACY,
     MODE_LIVE,
+    MODE_LIVE_TELEMETRY,
     MODE_REAL,
     NAV_PAGES,
     PAGE_META,
@@ -88,7 +89,7 @@ def render_sidebar_navigation(
         st.markdown("**Operating mode & data source**")
         mode = st.radio(
             "Data source",
-            [MODE_REAL, MODE_LIVE, MODE_LEGACY],
+            [MODE_REAL, MODE_LIVE_TELEMETRY, MODE_LIVE, MODE_LEGACY],
             key="data_source_mode",
             label_visibility="collapsed",
         )

@@ -19,13 +19,19 @@ An integrated four-module autonomous solar farm drone inspection system combinin
   dashboard/ & module_d/ (Streamlit 1.68 Tactical 3D HUD + Plant Analytics)
 ```
 
-- **Orchestrators:** [pipeline/run_current_pipeline.py](pipeline/run_current_pipeline.py) (PC/ground-station batch & live inference) and [pipeline/jetson_edge_runner.py](pipeline/jetson_edge_runner.py) (headless NVIDIA Jetson + TensorRT + MAVLink onboard runner).
+- **Orchestrators:** [pipeline/run_current_pipeline.py](pipeline/run_current_pipeline.py) (PC/ground-station batch & live inference), [pipeline/stop_and_scan_controller.py](pipeline/stop_and_scan_controller.py) (dual-mode `FRONT` transit / `NADIR -90°` cluster Stop-and-Scan controller with pluggable Ultralytics / RDK X5 BPU backends), and [pipeline/jetson_edge_runner.py](pipeline/jetson_edge_runner.py) (headless NVIDIA Jetson + TensorRT + MAVLink onboard runner).
 
 ---
 
 ## Quickstart
 
-### 1. Launch the Dashboard (Ground Control Station)
+### 1. Install Dependencies (Ground Station + MAVLink)
+```bash
+python -m pip install -r requirements.txt
+python -m pip install pymavlink pyserial   # Required for live MAVLink 2.0 / USB / radio / UDP links
+```
+
+### 2. Launch the Dashboard (Ground Control Station)
 - **Windows (1-click):** Double-click [`start_dashboard.bat`](start_dashboard.bat)
 - **Linux / macOS / Jetson:**
   ```bash
@@ -36,7 +42,32 @@ An integrated four-module autonomous solar farm drone inspection system combinin
   python -m streamlit run dashboard/dashboard.py --server.port 8501
   ```
 
-### 2. Run the End-to-End Pipeline (CLI)
+### 3. Live Drone Telemetry (Real-Time Map) & Simulation
+Select **Live drone telemetry (real-time)** in the sidebar → **Mission Control** (or connect from **Settings → Drone Configuration**, which auto-switches to Live Telemetry mode).
+- Features a scoped 1 Hz `@st.fragment` viewport, **Tactical 3D HUD** & **Classic 2D Operations**, Home (`H`) anchor, bounded breadcrumb trail + **Clear track**, manual pan override (no snap-back on 1 Hz ticks), no-`(0, 0)` GPS guard, heartbeat staleness states (`LIVE` ≤ 3 s → `STALE` → `LINK LOST`), and double-gated flight commands (`Pause / Hold`, `RTH`, `ROI`, `upload_mission`).
+
+**Option A — Built-in MAVLink Simulator (no drone or Linux needed):**
+```bash
+python pipeline/mavlink_sim_bridge.py --target udpout:127.0.0.1:14550 --rate 5.0 --emit-rangefinder --emit-optflow --loop
+```
+Connect the dashboard to `udp:0.0.0.0:14550`.
+
+**Option B — Full ArduPilot Copter SITL on WSL2 Ubuntu (Windows):**
+Clone ArduPilot in `~/ardupilot` (outside this repository) and stream MAVLink to your Windows host IP (`:14550` for Streamlit, `:14551` for QGroundControl):
+```bash
+WIN_IP=$(ip route show | awk '/default/ {print $3}')
+cd ~/ardupilot/ArduCopter
+../Tools/autotest/sim_vehicle.py \
+  --vehicle ArduCopter --frame quad \
+  --custom-location=2.3138,102.3190,25,0 \
+  --out=udp:${WIN_IP}:14550 --out=udp:${WIN_IP}:14551 --console
+```
+Inside MAVProxy: `mode guided` → `arm throttle` → `takeoff 15` → `guided 2.3142 102.3195 15` → `mode rtl`.
+
+**Real Hardware (`RDK X5` + mLRS + Tailscale):**
+See [pipeline/rdk_x5_mavlink_router.conf.example](pipeline/rdk_x5_mavlink_router.conf.example) and [docs/DRONE_INTEGRATION_ARCHITECTURE.md](docs/DRONE_INTEGRATION_ARCHITECTURE.md).
+
+### 4. Run the End-to-End Pipeline (CLI)
 ```bash
 # Default batch results + recorded telemetry -> outputs/
 python pipeline/run_current_pipeline.py
@@ -45,15 +76,16 @@ python pipeline/run_current_pipeline.py
 python pipeline/run_current_pipeline.py --images img1.jpg img2.jpg --pre-gate
 ```
 
-### 3. Setup on NVIDIA Jetson Orin Nano (JetPack 6.1)
+### 5. Setup on NVIDIA Jetson Orin Nano (JetPack 6.1)
 ```bash
 # Native JetPack 6.1 (L4T R36.4) venv + TensorRT FP16 export + offline bench test
 bash scripts/setup_jetson_orin_nano.sh --export-tensorrt --bench-test
 ```
 See the full JetPack 6.1 setup & field-readiness checklist in [docs/JETSON_ORIN_NANO_SETUP.md](docs/JETSON_ORIN_NANO_SETUP.md), and wireless dongle / Pixhawk drone integration options in [docs/DRONE_INTEGRATION_ARCHITECTURE.md](docs/DRONE_INTEGRATION_ARCHITECTURE.md).
 
-### 4. Run the Automated Regression & E2E Test Suite
+### 6. Run the Automated Regression & E2E Test Suites
 ```bash
+python tests/test_stop_and_scan.py
 python tests/test_system_suite.py
 ```
 

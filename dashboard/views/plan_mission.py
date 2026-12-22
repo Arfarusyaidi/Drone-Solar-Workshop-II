@@ -36,6 +36,12 @@ def _init_planner_state(default_telemetry_path: Path) -> None:
     st.session_state.setdefault("plan_result", None)
     st.session_state.setdefault("plan_wp_ver", 0)
     st.session_state.setdefault("plan_drone_id", "SCOUT_01")
+    st.session_state.setdefault("plan_mission_pattern", "lawnmower")
+    st.session_state.setdefault("plan_hold_time_s", 3.0)
+    st.session_state.setdefault("plan_accept_radius_m", 0.5)
+    st.session_state.setdefault("plan_panels_per_stop", 4)
+    st.session_state.setdefault("plan_enable_roi", False)
+    st.session_state.setdefault("plan_defects_only", True)
     st.session_state["_planner_initialized"] = True
 
 
@@ -100,10 +106,12 @@ def _mission_preview_dialog(plan_res: Mapping[str, Any], site_name: str, drone_i
         )
     wps = plan_res.get("waypoints") or []
     if wps:
+        preview_df = pd.DataFrame(wps)
+        cols = [c for c in ("wp_index", "action", "lat", "lon", "altitude_m", "hold_time_s", "accept_radius_m") if c in preview_df.columns]
         st.dataframe(
-            pd.DataFrame(wps)[["wp_index", "action", "lat", "lon", "altitude_m"]],
+            preview_df[cols],
             hide_index=True,
-            alt="Preview table of generated mission waypoints",
+            alt="Preview table of generated mission waypoints and hover dwell parameters",
         )
     if st.button("Close preview", width="stretch", key="dlg_close_preview"):
         st.rerun()
@@ -305,11 +313,14 @@ def render_plan_mission_page(
                     pr["restricted_check"] = MPA.check_restricted_zones(
                         new_wps, st.session_state.get("plan_restricted_zones", [])
                     )
+                    cur_d = next((d for d in MDB.list_drones() if d["drone_id"] == st.session_state.get("plan_drone_id")), None)
                     pr["metrics"] = MPA.compute_waypoint_metrics(
                         new_wps,
                         aoi_area_m2=float((pr.get("constraints") or {}).get("aoi", {}).get("area_m2", 0.0)),
                         speed_mps=float(st.session_state.get("mc_speed_mps", 3.0)),
                         constraints=pr.get("constraints"),
+                        mission_pattern=str(pr.get("mission_pattern") or st.session_state.get("plan_mission_pattern", "lawnmower")),
+                        max_flight_time_min=float(cur_d["max_flight_time_min"]) if (cur_d and cur_d.get("max_flight_time_min")) else None,
                     )
                 st.rerun()
 
@@ -350,10 +361,72 @@ def render_plan_mission_page(
                     f"Protocol: `{sel_d_obj.get('protocol', 'mavlink_v2')}` · "
                     f"Native export: `{sel_d_obj.get('export_format', 'qgc_plan')}` · "
                     f"Sensor: `{sel_d_obj.get('sensor_width_mm')}×{sel_d_obj.get('sensor_height_mm')} mm` · "
+                    f"Max endurance: **{sel_d_obj.get('max_flight_time_min', 25)} min** · "
                     f"RTK: **{'Yes' if sel_d_obj.get('has_rtk') else 'No'}**"
                 )
 
             st.text_input("Mission name / ID", key="mc_mission_id", persist_state="session")
+
+            pattern_labels = {
+                "lawnmower": "Lawnmower",
+                "stop_and_scan_grid": "Stop & scan (grid)",
+                "stop_and_scan_targets": "Stop & scan (targets)",
+            }
+            raw_pattern = st.segmented_control(
+                "Flight pattern",
+                options=list(pattern_labels.keys()),
+                format_func=lambda k: pattern_labels.get(k, k),
+                key="plan_mission_pattern",
+                persist_state="session",
+            )
+            active_pattern = str(raw_pattern or "lawnmower")
+
+            if active_pattern in ("stop_and_scan_grid", "stop_and_scan_targets"):
+                ss1, ss2, ss3 = st.columns([1.0, 1.25, 1.0])
+                ss1.number_input(
+                    "Hover dwell (s)",
+                    min_value=0.5,
+                    max_value=30.0,
+                    step=0.5,
+                    format="%.1f",
+                    key="plan_hold_time_s",
+                    persist_state="session",
+                )
+                cluster_labels = {
+                    4: "2×2 panels (4)",
+                    9: "3×3 panels (9)",
+                    16: "4×4 panels (16)",
+                    1: "Single panel (1)",
+                }
+                ss2.selectbox(
+                    "Cluster size",
+                    options=[4, 9, 16, 1],
+                    format_func=lambda n: cluster_labels.get(int(n), f"{n} panels"),
+                    key="plan_panels_per_stop",
+                    persist_state="session",
+                )
+                ss3.number_input(
+                    "Accept radius (m)",
+                    min_value=0.1,
+                    max_value=5.0,
+                    step=0.1,
+                    format="%.1f",
+                    key="plan_accept_radius_m",
+                    persist_state="session",
+                )
+                st.toggle(
+                    "Point gimbal / yaw ROI at cluster centroid",
+                    key="plan_enable_roi",
+                    persist_state="session",
+                    help="Emits MAV_CMD_DO_SET_ROI_LOCATION (195) per hover cluster and clears with ROI_NONE (197) before RTL.",
+                )
+                if active_pattern == "stop_and_scan_targets":
+                    st.toggle(
+                        "Flagged or defective panels only",
+                        key="plan_defects_only",
+                        persist_state="session",
+                        help="Prioritize damaged, soiled, or operator-flagged panels inside AOI (falls back to all cataloged panels if none are flagged).",
+                    )
             alt_mode = st.segmented_control(
                 "Altitude mode", [MC.ALT_FIXED, MC.ALT_GSD], key="mc_alt_mode", persist_state="session"
             )
@@ -410,6 +483,15 @@ def render_plan_mission_page(
                 res = MPA.generate_route_from_constraints(
                     mission_dict,
                     restricted_zones=st.session_state.get("plan_restricted_zones", []),
+                    mission_pattern=active_pattern,
+                    hold_time_s=float(st.session_state.get("plan_hold_time_s", 3.0)),
+                    accept_radius_m=float(st.session_state.get("plan_accept_radius_m", 0.5)),
+                    panels_per_stop=int(st.session_state.get("plan_panels_per_stop", 4)),
+                    enable_roi=bool(st.session_state.get("plan_enable_roi", False)),
+                    defects_only=bool(st.session_state.get("plan_defects_only", True)),
+                    max_flight_time_min=float(sel_d_obj["max_flight_time_min"])
+                    if (sel_d_obj and sel_d_obj.get("max_flight_time_min"))
+                    else None,
                 )
                 st.session_state["plan_result"] = res
                 if res["ok"]:
@@ -442,6 +524,18 @@ def render_plan_mission_page(
                         f"Trigger: **{m.get('trigger_spacing_m')} m** · "
                         f"Overlap: **{int((m.get('forward_overlap') or 0) * 100)}% / {int((m.get('side_overlap') or 0) * 100)}%**"
                     )
+                    if int(m.get("hover_stop_count") or 0) > 0 or m.get("battery_usage_pct") is not None:
+                        batt_str = (
+                            f" · Battery budget: **{m['battery_usage_pct']:.0f}%** of {m.get('max_flight_time_min', 0):.0f} min"
+                            if m.get("battery_usage_pct") is not None
+                            else ""
+                        )
+                        st.caption(
+                            f"Pattern: **`{m.get('mission_pattern', 'lawnmower')}`** · "
+                            f"Hover stops: **{m.get('hover_stop_count', 0)}** · "
+                            f"Dwell + settle: **{fmt_duration(float(m.get('hover_dwell_total_s') or 0.0))}**"
+                            f"{batt_str}"
+                        )
                     if m.get("takeoff") and m.get("rth"):
                         st.caption(
                             f"Takeoff (H): `{m['takeoff'][0]:.6f}, {m['takeoff'][1]:.6f}` · "
@@ -673,6 +767,7 @@ def render_plan_mission_page(
                             "lat": float(w["lat"]),
                             "lon": float(w["lon"]),
                             "altitude_m": float(w.get("altitude_m", 25.0)),
+                            "hold_time_s": float(w.get("hold_time_s", 0.0) or 0.0),
                             "action": str(w.get("action", "WAYPOINT")),
                         }
                         for i, w in enumerate(wps)
@@ -688,23 +783,40 @@ def render_plan_mission_page(
                         "lat": st.column_config.NumberColumn("Latitude (°)", min_value=-90.0, max_value=90.0, format="%.7f", required=True),
                         "lon": st.column_config.NumberColumn("Longitude (°)", min_value=-180.0, max_value=180.0, format="%.7f", required=True),
                         "altitude_m": st.column_config.NumberColumn("Altitude AGL (m)", min_value=2.0, max_value=300.0, format="%.1f", required=True),
-                        "action": st.column_config.SelectboxColumn("Action", options=["TAKEOFF", "WAYPOINT", "RTH_LAND"]),
+                        "hold_time_s": st.column_config.NumberColumn("Hold (s)", min_value=0.0, max_value=120.0, format="%.1f", required=False),
+                        "action": st.column_config.SelectboxColumn("Action", options=["TAKEOFF", "WAYPOINT", "HOVER_SCAN", "RTH_LAND"]),
                     },
-                    alt="Editable flight path waypoints with latitude, longitude, altitude, and action",
+                    alt="Editable flight path waypoints with latitude, longitude, altitude, hover dwell seconds, and action",
                 )
                 if st.button("Apply waypoint changes to map & summary", icon=":material/check:", key="plan_apply_wp_btn"):
                     clean_wps = []
                     for idx, r in enumerate(edited_wps.itertuples()):
                         if pd.notna(r.lat) and pd.notna(r.lon):
-                            clean_wps.append(
-                                {
-                                    "wp_index": idx + 1,
-                                    "lat": round(float(r.lat), 7),
-                                    "lon": round(float(r.lon), 7),
-                                    "altitude_m": round(float(r.altitude_m if pd.notna(r.altitude_m) else 25.0), 2),
-                                    "action": str(r.action or "WAYPOINT"),
-                                }
-                            )
+                            prev_w = wps[idx] if idx < len(wps) else {}
+                            act_str = str(r.action or "WAYPOINT")
+                            hold_v = round(float(r.hold_time_s if pd.notna(r.hold_time_s) else 0.0), 2)
+                            entry: Dict[str, Any] = {
+                                "wp_index": len(clean_wps) + 1,
+                                "lat": round(float(r.lat), 7),
+                                "lon": round(float(r.lon), 7),
+                                "altitude_m": round(float(r.altitude_m if pd.notna(r.altitude_m) else 25.0), 2),
+                                "action": act_str,
+                            }
+                            if hold_v > 0.0 or act_str == "HOVER_SCAN" or "hold_time_s" in prev_w:
+                                entry["hold_time_s"] = hold_v
+                                entry["accept_radius_m"] = float(
+                                    prev_w.get("accept_radius_m", st.session_state.get("plan_accept_radius_m", 0.5))
+                                )
+                                entry["camera_mode"] = "NADIR" if act_str == "HOVER_SCAN" else str(prev_w.get("camera_mode", "FRONT"))
+                            if prev_w.get("roi_lat") is not None and prev_w.get("roi_lon") is not None:
+                                entry["roi_lat"] = entry["lat"]
+                                entry["roi_lon"] = entry["lon"]
+                                entry["roi_alt_m"] = float(prev_w.get("roi_alt_m", 0.0))
+                            elif act_str == "HOVER_SCAN" and st.session_state.get("plan_enable_roi"):
+                                entry["roi_lat"] = entry["lat"]
+                                entry["roi_lon"] = entry["lon"]
+                                entry["roi_alt_m"] = 0.0
+                            clean_wps.append(entry)
                     st.session_state["planned_waypoints"] = clean_wps
                     st.session_state["plan_sync_rev"] += 1
                     st.session_state["plan_wp_ver"] += 1
@@ -714,11 +826,14 @@ def render_plan_mission_page(
                         pr["restricted_check"] = MPA.check_restricted_zones(
                             clean_wps, st.session_state.get("plan_restricted_zones", [])
                         )
+                        cur_d = next((d for d in MDB.list_drones() if d["drone_id"] == st.session_state.get("plan_drone_id")), None)
                         pr["metrics"] = MPA.compute_waypoint_metrics(
                             clean_wps,
                             aoi_area_m2=float((pr.get("constraints") or {}).get("aoi", {}).get("area_m2", 0.0)),
                             speed_mps=float(st.session_state.get("mc_speed_mps", 3.0)),
                             constraints=pr.get("constraints"),
+                            mission_pattern=str(pr.get("mission_pattern") or st.session_state.get("plan_mission_pattern", "lawnmower")),
+                            max_flight_time_min=float(cur_d["max_flight_time_min"]) if (cur_d and cur_d.get("max_flight_time_min")) else None,
                         )
                     st.toast("Waypoints updated.")
                     st.rerun()
