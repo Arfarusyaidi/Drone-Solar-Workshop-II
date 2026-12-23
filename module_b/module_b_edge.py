@@ -1247,9 +1247,75 @@ class KalmanCV:
 # =========================================================================== #
 # EDGE-AI 1: TEMPORAL DETECTION VERIFICATION (evidence accumulation)
 # =========================================================================== #
+DEFAULT_ML_VERIFIER_PATH = Path(__file__).resolve().parent / "models" / "track_verifier_model.json"
+
+TRACK_FEATURE_NAMES: Tuple[str, ...] = (
+    "n_eff",
+    "n_obs",
+    "miss_ratio",
+    "mean_conf",
+    "conf_std",
+    "mean_nis",
+    "class_agreement",
+    "trunc_ratio",
+    "dim_cv",
+    "sigma_last",
+    "gmc_residual_m",
+    "aspect_ratio_err",
+)
+
+
+class PureJsonGBDT:
+    """Zero-dependency pure-stdlib evaluator for exported shallow GBDT + Platt sigmoid models.
+    Runs in <0.1 ms per track so module_b_edge.py stays 100% Python stdlib-only on Jetson/Pi."""
+
+    def __init__(self, payload: Mapping[str, Any]) -> None:
+        self.version = str(payload.get("schema_version", "1.0"))
+        self.feature_names = tuple(payload.get("feature_names", TRACK_FEATURE_NAMES))
+        self.init_score = float(payload["init_score"])
+        self.learning_rate = float(payload["learning_rate"])
+        self.platt_a = float(payload.get("platt_a", 1.0))
+        self.platt_b = float(payload.get("platt_b", 0.0))
+        self.trees = list(payload["trees"])
+
+    @classmethod
+    def from_file(cls, path: Union[str, Path]) -> "PureJsonGBDT":
+        return cls(json.loads(Path(path).read_text(encoding="utf-8")))
+
+    def raw_score(self, features: Sequence[float]) -> float:
+        raw = self.init_score
+        for tree in self.trees:
+            feat = tree["feature"]
+            thr = tree["threshold"]
+            left = tree["left"]
+            right = tree["right"]
+            val = tree["value"]
+            idx = 0
+            while feat[idx] >= 0:
+                fv = features[feat[idx]]
+                idx = left[idx] if fv <= thr[idx] else right[idx]
+            raw += self.learning_rate * val[idx]
+        return raw
+
+    def predict_proba(self, features: Sequence[float]) -> float:
+        z = max(-30.0, min(30.0, self.platt_a * self.raw_score(features) + self.platt_b))
+        return 1.0 / (1.0 + math.exp(-z))
+
+
+def load_ml_verifier(path: Optional[Union[str, Path]] = None) -> Optional[PureJsonGBDT]:
+    cand = Path(path) if path is not None else DEFAULT_ML_VERIFIER_PATH
+    if not cand.is_file():
+        return None
+    try:
+        return PureJsonGBDT.from_file(cand)
+    except Exception:
+        return None
+
+
 @dataclass
 class VerifyConfig:
-    """Log-odds evidence model. Frames close in time AND space are one correlated view, not many."""
+    """Hybrid log-odds + optional pure-stdlib GBDT evidence model with Hard Physics Safety Shield.
+    Frames close in time AND space are one correlated view, not many."""
 
     independence_dt_s: float = 1.0          # a new independent view needs at least this much time ...
     independence_baseline_m: float = 1.0    # ... and the drone to have moved at least this far
@@ -1267,6 +1333,21 @@ class VerifyConfig:
     min_views_provisional: int = 2
     min_views_verified: int = 3
     hysteresis: float = 0.5
+    # Optional learned pure-JSON GBDT track verifier (bounded by Hard Physics Safety Shield)
+    use_ml_verifier: bool = True
+    ml_model_path: Optional[str] = None
+    thr_ml_verified: float = 0.72
+    thr_ml_provisional: float = 0.45
+    thr_ml_rejected: float = 0.18
+    panel_aspect_ref: float = 1.6
+    ml_verifier: Optional[Any] = None
+
+    def get_ml_verifier(self) -> Optional[PureJsonGBDT]:
+        if not self.use_ml_verifier:
+            return None
+        if self.ml_verifier is None:
+            self.ml_verifier = load_ml_verifier(self.ml_model_path)
+        return self.ml_verifier
 
 
 def _logit(p: float) -> float:
@@ -1277,11 +1358,11 @@ def _logit(p: float) -> float:
 class Track:
     """One physical object followed through the video. Memory per track is bounded."""
 
-    __slots__ = ("id", "state", "kf", "votes", "hits", "misses", "n_obs", "conf_best", "conf_sum", "dims",
-                 "fp_rel", "fp_conf", "first_frame", "last_frame", "first_ts", "last_ts", "frames",
+    __slots__ = ("id", "state", "kf", "votes", "hits", "misses", "n_obs", "conf_best", "conf_sum", "conf_sq_sum",
+                 "dims", "fp_rel", "fp_conf", "first_frame", "last_frame", "first_ts", "last_ts", "frames",
                  "raw_w", "raw_n", "raw_e", "last_raw", "sigma_last", "last_bbox", "a_ids", "L", "n_eff",
-                 "epoch_llr", "last_ev_ts", "last_ev_ne", "vstate", "nis_sum", "nis_n", "trunc_hits",
-                 "severity", "lat", "lon", "expired_reason")
+                 "epoch_llr", "last_ev_ts", "last_ev_ne", "vstate", "nis_sum", "nis_n", "gmc_res_sum",
+                 "gmc_res_n", "ml_prob", "trunc_hits", "severity", "lat", "lon", "expired_reason")
 
     def __init__(self, tid: int, frame_idx: int, ts: float, gd: GeoDet, *, kf_q: float, kf_v0: float,
                  kf_max_dt: float, sigma_floor: float, max_obs: int, max_frames: int) -> None:
@@ -1293,6 +1374,7 @@ class Track:
         self.hits = self.misses = self.n_obs = self.trunc_hits = 0
         self.conf_best = 0.0
         self.conf_sum = 0.0
+        self.conf_sq_sum = 0.0
         self.dims: Deque[Tuple[float, float]] = collections.deque(maxlen=max_obs)
         self.fp_rel: Tuple[NE, ...] = ()
         self.fp_conf = -1.0
@@ -1312,6 +1394,9 @@ class Track:
         self.vstate = "tentative"
         self.nis_sum = 0.0
         self.nis_n = 0
+        self.gmc_res_sum = 0.0
+        self.gmc_res_n = 0
+        self.ml_prob: Optional[float] = None
         self.severity = 0
         self.lat = self.lon = math.nan
         self.expired_reason: Optional[str] = None
@@ -1345,9 +1430,60 @@ class Track:
     def mean_conf(self) -> float:
         return self.conf_sum / self.n_obs if self.n_obs else 0.0
 
+    @property
+    def conf_std(self) -> float:
+        if self.n_obs < 2:
+            return 0.0
+        m = self.mean_conf
+        var = max(0.0, (self.conf_sq_sum / self.n_obs) - (m * m))
+        return math.sqrt(var)
+
+    def extract_features(self, panel_aspect_ref: float = 1.6) -> List[float]:
+        """Extract the 12 pure-geometric/statistical track features for `PureJsonGBDT`."""
+        total_hm = max(1, self.hits + self.misses)
+        miss_ratio = self.misses / total_hm
+        mean_nis = (self.nis_sum / self.nis_n) if self.nis_n > 0 else 2.0
+        tot_votes = sum(v[0] for v in self.votes.values())
+        top_vote = max((v[0] for v in self.votes.values()), default=0.0)
+        class_agreement = (top_vote / tot_votes) if tot_votes > 1e-9 else 1.0
+        trunc_ratio = self.trunc_hits / max(1, self.n_obs)
+
+        dim_cv = 0.0
+        if len(self.dims) >= 2:
+            ws = [d[0] for d in self.dims]
+            ls = [d[1] for d in self.dims]
+            mw = sum(ws) / len(ws)
+            ml = sum(ls) / len(ls)
+            sw = math.sqrt(sum((x - mw) ** 2 for x in ws) / len(ws))
+            sl = math.sqrt(sum((x - ml) ** 2 for x in ls) / len(ls))
+            dim_cv = 0.5 * ((sw / max(mw, 1e-3)) + (sl / max(ml, 1e-3)))
+
+        gmc_res = (self.gmc_res_sum / self.gmc_res_n) if self.gmc_res_n > 0 else 0.0
+        aspect_err = 0.0
+        w_med, l_med = self.width_m, self.length_m
+        if w_med > 1e-3 and l_med > 1e-3:
+            aspect = max(w_med, l_med) / min(w_med, l_med)
+            aspect_err = abs(aspect - float(panel_aspect_ref))
+
+        return [
+            float(self.n_eff),
+            float(self.n_obs),
+            float(miss_ratio),
+            float(self.mean_conf),
+            float(self.conf_std),
+            float(mean_nis),
+            float(class_agreement),
+            float(trunc_ratio),
+            float(dim_cv),
+            float(self.sigma_last),
+            float(gmc_res),
+            float(aspect_err),
+        ]
+
     # -- update --------------------------------------------------------------------- #
     def observe(self, frame_idx: int, ts: float, gd: GeoDet, drone_ne: NE, vcfg: VerifyConfig, *,
-                sigma_floor: float, first: bool = False, use_position: bool = True) -> Optional[float]:
+                sigma_floor: float, first: bool = False, use_position: bool = True,
+                gmc_residual_m: Optional[float] = None) -> Optional[float]:
         """Fold a detection into the track. `first=True` for the observation that created the track (the
         filter was already initialised with it, so it is not applied twice). `use_position=False` is used for
         boxes cut by the image border: their centre is biased toward the image interior, so they count as
@@ -1367,6 +1503,9 @@ class Track:
             self.raw_n += w * gd.n
             self.raw_e += w * gd.e
             self.last_raw = (gd.n, gd.e)
+        if gmc_residual_m is not None and math.isfinite(gmc_residual_m):
+            self.gmc_res_sum += float(gmc_residual_m)
+            self.gmc_res_n += 1
         self.sigma_last = gd.sigma_m
         cw = max(d.confidence, 1e-3)
         vote = self.votes.setdefault(d.class_id, [0.0, d.class_name])
@@ -1377,6 +1516,7 @@ class Track:
         self.misses = 0
         self.state = "active"
         self.conf_sum += d.confidence
+        self.conf_sq_sum += d.confidence * d.confidence
         if gd.truncated:
             self.trunc_hits += 1
         else:
@@ -1430,31 +1570,64 @@ class Track:
     def _refresh_state(self, vcfg: VerifyConfig) -> None:
         L, n = self.L, self.n_eff
         cur = self.vstate
-        if n >= 2 and L <= vcfg.thr_rejected:
+        ml = vcfg.get_ml_verifier()
+        p_ml: Optional[float] = None
+        if ml is not None:
+            p_ml = ml.predict_proba(self.extract_features(panel_aspect_ref=vcfg.panel_aspect_ref))
+            self.ml_prob = p_ml
+
+        # Hard Physics Safety Shield: ML can never override minimum independent viewpoints
+        # or resurrect a track with deeply negative log-odds evidence.
+        if n >= 2 and (L <= vcfg.thr_rejected or (p_ml is not None and p_ml <= vcfg.thr_ml_rejected)):
             self.vstate = "rejected"
-        elif cur == "verified" and L >= vcfg.thr_verified - vcfg.hysteresis and n >= vcfg.min_views_verified:
+        elif (
+            cur == "verified"
+            and n >= vcfg.min_views_verified
+            and L >= vcfg.thr_verified - vcfg.hysteresis
+            and (p_ml is None or p_ml >= vcfg.thr_ml_verified - 0.08)
+        ):
             pass
-        elif n >= vcfg.min_views_verified and L >= vcfg.thr_verified:
+        elif (
+            n >= vcfg.min_views_verified
+            and L >= (vcfg.thr_verified * 0.5 if p_ml is not None else vcfg.thr_verified)
+            and (p_ml is None or p_ml >= vcfg.thr_ml_verified)
+        ):
             self.vstate = "verified"
-        elif cur == "provisional" and L >= vcfg.thr_provisional - vcfg.hysteresis and n >= vcfg.min_views_provisional:
+        elif (
+            cur == "provisional"
+            and n >= vcfg.min_views_provisional
+            and L >= vcfg.thr_provisional - vcfg.hysteresis
+            and (p_ml is None or p_ml >= vcfg.thr_ml_provisional - 0.08)
+        ):
             pass
-        elif n >= vcfg.min_views_provisional and L >= vcfg.thr_provisional:
+        elif (
+            n >= vcfg.min_views_provisional
+            and L >= (vcfg.thr_provisional * 0.5 if p_ml is not None else vcfg.thr_provisional)
+            and (p_ml is None or p_ml >= vcfg.thr_ml_provisional)
+        ):
             self.vstate = "provisional"
         else:
             self.vstate = "tentative"
 
 
 def _verify_summary(track: Track, vcfg: Optional[VerifyConfig] = None) -> Dict[str, Any]:
-    """Verification summary of a track: state, accumulated log-odds, independent views and the reasons."""
+    """Verification summary of a track: state, accumulated log-odds, optional ML probability, and reasons."""
     v = vcfg or VerifyConfig()
     reasons = []
     reasons.append(f"{track.n_eff} independent view(s) from {track.n_obs} observation(s)")
-    reasons.append(f"mean confidence {track.mean_conf:.2f}")
+    reasons.append(f"mean confidence {track.mean_conf:.2f} (std {track.conf_std:.2f})")
     if track.nis_n > 1:
         reasons.append(f"mean position innovation {track.nis_sum / track.nis_n:.2f} (expected ~2)")
+    if track.ml_prob is not None:
+        reasons.append(f"ML calibrated verification probability {track.ml_prob:.3f}")
     return {"state": track.vstate, "log_odds": track.L, "independent_views": track.n_eff,
-            "observations": track.n_obs, "misses": track.misses, "reasons": reasons,
-            "thresholds": {"provisional": v.thr_provisional, "verified": v.thr_verified, "rejected": v.thr_rejected}}
+            "observations": track.n_obs, "misses": track.misses,
+            "ml_prob": round(track.ml_prob, 4) if track.ml_prob is not None else None,
+            "verifier_mode": "hybrid_ml_physics" if track.ml_prob is not None else "log_odds_only",
+            "reasons": reasons,
+            "thresholds": {"provisional": v.thr_provisional, "verified": v.thr_verified, "rejected": v.thr_rejected,
+                           "ml_provisional": v.thr_ml_provisional, "ml_verified": v.thr_ml_verified,
+                           "ml_rejected": v.thr_ml_rejected}}
 
 
 def _kalman_update_ne(track: Track, measurement: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1669,14 +1842,17 @@ class Tracker:
         observed: List[Track] = []
         new_tracks: List[Track] = []
         for ti, j in matches:
-            t = cand[ti][0]
+            t, pn, pe, _ = cand[ti]
+            gd_m = dets[j]
+            gmc_dist = math.hypot(gd_m.n - pn, gd_m.e - pe)
             prev_state = t.vstate
-            t.observe(frame_idx, ts, dets[j], drone_ne, vcfg, sigma_floor=cfg.kf_sigma_floor_m,
-                      use_position=not dets[j].truncated)
+            t.observe(frame_idx, ts, gd_m, drone_ne, vcfg, sigma_floor=cfg.kf_sigma_floor_m,
+                      use_position=not gd_m.truncated, gmc_residual_m=gmc_dist)
             observed.append(t)
             if events is not None and t.vstate != prev_state:
                 events.append({"event": "verification_changed", "track_id": t.id, "from": prev_state,
-                               "to": t.vstate, "frame": frame_idx, "log_odds": t.L})
+                               "to": t.vstate, "frame": frame_idx, "log_odds": t.L,
+                               "ml_prob": round(t.ml_prob, 4) if t.ml_prob is not None else None})
         missed = 0
         for ti, (t, _, _, observable) in enumerate(cand):
             if ti not in matched_t and observable:
@@ -2878,12 +3054,14 @@ class ModuleBEdge:
     def _track_ck(t: Track) -> Dict[str, Any]:
         return {"id": t.id, "state": t.state, "kf": {"x": t.kf.x, "P": t.kf.P, "t": t.kf.t, "q": t.kf.q, "max_dt": t.kf.max_dt},
                 "votes": {str(k): v for k, v in t.votes.items()}, "hits": t.hits, "misses": t.misses, "n_obs": t.n_obs,
-                "conf_best": t.conf_best, "conf_sum": t.conf_sum, "dims": list(t.dims), "fp_rel": [list(p) for p in t.fp_rel],
+                "conf_best": t.conf_best, "conf_sum": t.conf_sum, "conf_sq_sum": t.conf_sq_sum,
+                "dims": list(t.dims), "fp_rel": [list(p) for p in t.fp_rel],
                 "fp_conf": t.fp_conf, "first_frame": t.first_frame, "last_frame": t.last_frame, "first_ts": t.first_ts,
                 "last_ts": t.last_ts, "frames": list(t.frames), "raw": [t.raw_w, t.raw_n, t.raw_e], "last_raw": list(t.last_raw),
                 "sigma_last": t.sigma_last, "last_bbox": list(t.last_bbox), "a_ids": t.a_ids, "L": t.L, "n_eff": t.n_eff,
                 "epoch_llr": t.epoch_llr, "last_ev_ts": t.last_ev_ts, "last_ev_ne": list(t.last_ev_ne), "vstate": t.vstate,
-                "nis": [t.nis_sum, t.nis_n], "trunc_hits": t.trunc_hits, "severity": t.severity,
+                "nis": [t.nis_sum, t.nis_n], "gmc_res": [t.gmc_res_sum, t.gmc_res_n], "ml_prob": t.ml_prob,
+                "trunc_hits": t.trunc_hits, "severity": t.severity,
                 "expired_reason": t.expired_reason, "max_obs": t.dims.maxlen, "max_frames": t.frames.maxlen}
 
     def _track_from_ck(self, c: Mapping[str, Any]) -> Track:
@@ -2895,6 +3073,7 @@ class ModuleBEdge:
         t.votes = {int(k): list(v) for k, v in c["votes"].items()}
         t.hits, t.misses, t.n_obs = c["hits"], c["misses"], c["n_obs"]
         t.conf_best, t.conf_sum = c["conf_best"], c["conf_sum"]
+        t.conf_sq_sum = float(c.get("conf_sq_sum", (t.conf_sum * t.conf_sum / t.n_obs) if t.n_obs else 0.0))
         t.dims.extend(tuple(d) for d in c["dims"])
         t.fp_rel, t.fp_conf = tuple(tuple(p) for p in c["fp_rel"]), c["fp_conf"]
         t.last_frame, t.last_ts = c["last_frame"], c["last_ts"]
@@ -2905,6 +3084,9 @@ class ModuleBEdge:
         t.a_ids, t.L, t.n_eff, t.epoch_llr = dict(c["a_ids"]), c["L"], c["n_eff"], c["epoch_llr"]
         t.last_ev_ts, t.last_ev_ne, t.vstate = c["last_ev_ts"], tuple(c["last_ev_ne"]), c["vstate"]
         t.nis_sum, t.nis_n, t.trunc_hits, t.severity = c["nis"][0], c["nis"][1], c["trunc_hits"], c["severity"]
+        gmc_ck = c.get("gmc_res") or [0.0, 0]
+        t.gmc_res_sum, t.gmc_res_n = float(gmc_ck[0]), int(gmc_ck[1])
+        t.ml_prob = c.get("ml_prob")
         t.expired_reason = c["expired_reason"]
         return t
 

@@ -19,7 +19,7 @@ An integrated four-module autonomous solar farm drone inspection system combinin
   dashboard/ & module_d/ (Streamlit 1.68 Tactical 3D HUD + Plant Analytics)
 ```
 
-- **Orchestrators:** [pipeline/run_current_pipeline.py](pipeline/run_current_pipeline.py) (PC/ground-station batch & live inference), [pipeline/stop_and_scan_controller.py](pipeline/stop_and_scan_controller.py) (dual-mode `FRONT` transit / `NADIR -90°` cluster Stop-and-Scan controller with pluggable Ultralytics / RDK X5 BPU backends), and [pipeline/jetson_edge_runner.py](pipeline/jetson_edge_runner.py) (headless NVIDIA Jetson + TensorRT + MAVLink onboard runner).
+- **Orchestrators:** [pipeline/run_current_pipeline.py](pipeline/run_current_pipeline.py) (PC/ground-station batch & live inference), [pipeline/stop_and_scan_controller.py](pipeline/stop_and_scan_controller.py) (dual-mode `FRONT` transit / `NADIR -90°` cluster Stop-and-Scan controller with Ultralytics / decoded RDK X5 BPU backends), [pipeline/monocular_depth_model.py](pipeline/monocular_depth_model.py) (Apache-2.0 `Depth-Anything-V2-Small` native PyTorch `.pth` / ONNX adapter with online metric scale anchoring & stereo-hole thin-pole fusion), and [pipeline/jetson_edge_runner.py](pipeline/jetson_edge_runner.py) (headless NVIDIA Jetson + TensorRT + MAVLink onboard runner).
 
 ---
 
@@ -91,12 +91,25 @@ bash scripts/setup_jetson_orin_nano.sh --export-tensorrt --bench-test
 ```
 See the full JetPack 6.1 setup & field-readiness checklist in [docs/JETSON_ORIN_NANO_SETUP.md](docs/JETSON_ORIN_NANO_SETUP.md), and wireless dongle / Pixhawk drone integration options in [docs/DRONE_INTEGRATION_ARCHITECTURE.md](docs/DRONE_INTEGRATION_ARCHITECTURE.md).
 
-### 7. Run the Automated Regression & E2E Test Suites
+### 7. Run the Automated Reliability, Regression & E2E Test Suites
 ```bash
+python tests/test_ai_reliability_suite.py
 python tests/test_obstacle_avoidance_3d.py
 python tests/test_stop_and_scan.py
+python tests/test_module_d_live_ml.py
 python tests/test_system_suite.py
 ```
+
+---
+
+## Live AI & Reliability Summary (All 4 Modules)
+
+| Module | Model / Engine | Key Verified Metrics |
+|---|---|---|
+| **Module A** (Vision Cascade) | Two-stage YOLO26n + crop gate (`min_crop_px=24`) + optional 2×2 SAHI tiling + NLL temperature scaling (`T=4.0`) | `kwmk/solar_panel_dataset` (149 valid 4K UAV frames): `mAP@50=0.1883`, 2×2 SAHI recall `+15.55%` (`0.2857 → 0.4412`) · `SIL-IoT / SPDD-3K` (300 val → 300 unseen test): `ECE 0.5146 → 0.3133`, `NLL 1.1855 → 0.7605`, **96.59%** binary fault precision, `P=0.6835` |
+| **Module B** (Geospatial Edge) | Pure-stdlib Kalman + RANSAC/DBSCAN + `PureJsonGBDT` track verifier (40 trees, Platt calibrated) + Hard Physics Safety Shield | Holdout (`n=1,293`): `Acc=0.9760`, `F1=0.9831`, `ROC-AUC=0.9865`, `ECE=0.0121`, **98.09%** FP suppression, `9.22 µs/track` |
+| **Module C** (3D Avoidance AI) | Pure-stdlib `PureJsonRiskGBDT` + Safety Shield + `Depth-Anything-V2-Small` (24.8M, Apache-2.0, 99.2 MB `.pth` PyTorch / ONNX) | Holdout (`n=1,763`): `F1=0.9964`, `ROC-AUC=0.9987` · Closed-loop (5 unseen gauntlets): **0 collisions (100% safe)**, `5/5` goals, `12.43 µs/cand` |
+| **Module D** (Plant ML) | `RandomForest` underperformance clf + `RidgeRegression` energy forecast (90% CI) + directional `StandardScaler → IsolationForest` Pipeline | Clf temporal holdout: `Acc=0.9911`, `F1=0.8676`, `ROC-AUC=0.9863` · Reg: `R²=0.9345`, `MAE=1,278 kWh` · High-output `CLUSTER13` properly excluded from P1 drone dispatch |
 
 ---
 

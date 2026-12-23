@@ -50,6 +50,9 @@ MOD_B_DIR = ROOT / "module_b"
 PANEL_WEIGHTS = HERE / "solar_panel_model_best.pt"
 DEFECT_WEIGHTS = HERE / "solar_defect_model_best.pt"
 DEFAULT_RESULTS_JSON = HERE / "module_a_all_results.json"
+MODELS_DIR = HERE / "models"
+DEFAULT_CALIBRATION_PATH = MODELS_DIR / "calibration.json"
+DEFAULT_METRICS_PATH = MODELS_DIR / "module_a_metrics.json"
 
 SCHEMA_VERSION = "1.0"
 DEFAULT_EPOCH_S = 1_700_000_000.0     # recorded telemetry starts at t=0 s; Module B needs a positive timestamp
@@ -58,6 +61,10 @@ DEFAULT_EPOCH_S = 1_700_000_000.0     # recorded telemetry starts at t=0 s; Modu
 MODEL1_CONF = 0.25
 MODEL2_CONF = 0.10
 CONDITION_CONF = 0.50
+DEFAULT_MIN_CROP_PX = 24
+DEFAULT_CROP_PAD_RATIO = 0.12
+DEFAULT_STAGE2_IMGSZ = 320
+DEFAULT_STAGE2_BATCH = 16
 
 CONDITION_MAPPING: Dict[str, Optional[str]] = {
     "Non Defective": "Normal",
@@ -86,14 +93,94 @@ def load_mod_b_module():
     return mod_b
 
 
+def load_calibration(path: Optional[Union[str, Path]] = None) -> Optional[Dict[str, Any]]:
+    """Load optional post-hoc calibration parameters (temperature scalar & per-class thresholds)."""
+    cand = Path(path) if path is not None else DEFAULT_CALIBRATION_PATH
+    if not cand.is_file():
+        return None
+    try:
+        data = json.loads(cand.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def apply_temperature_scaling(prob: float, temperature: float = 1.0) -> float:
+    """Calibrate a probability in (0, 1) using logit temperature scaling (T > 1 softens overconfidence)."""
+    t = max(0.05, float(temperature))
+    p = min(max(float(prob), 1e-6), 1.0 - 1e-6)
+    if abs(t - 1.0) < 1e-6:
+        return p
+    logit = math.log(p / (1.0 - p))
+    scaled = max(-30.0, min(30.0, logit / t))
+    return 1.0 / (1.0 + math.exp(-scaled))
+
+
+def _box_iou_xyxy(a: Sequence[float], b: Sequence[float]) -> float:
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
+    inter = iw * ih
+    if inter <= 0.0:
+        return 0.0
+    area_a = max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1])
+    area_b = max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+    denom = area_a + area_b - inter
+    return inter / denom if denom > 0.0 else 0.0
+
+
+def merge_tiled_boxes(
+    boxes: Sequence[Tuple[float, float, float, float, float]],
+    *,
+    iou_thr: float = 0.45,
+) -> List[Tuple[int, int, int, int, float]]:
+    """Greedy NMS/NMM merge for SAHI-style overlapping tiles. Input: (x1, y1, x2, y2, conf)."""
+    ordered = sorted(boxes, key=lambda b: b[4], reverse=True)
+    kept: List[Tuple[float, float, float, float, float]] = []
+    for cand in ordered:
+        if all(_box_iou_xyxy(cand, prev) < iou_thr for prev in kept):
+            kept.append(cand)
+    return [(int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2)), float(c)) for x1, y1, x2, y2, c in kept]
+
+
+def slice_image_tiles(
+    width: int,
+    height: int,
+    *,
+    grid: Tuple[int, int] = (2, 2),
+    overlap: float = 0.20,
+) -> List[Tuple[int, int, int, int]]:
+    """Generate overlapping (x1, y1, x2, y2) SAHI-style tile windows covering an image."""
+    cols, rows = max(1, int(grid[0])), max(1, int(grid[1]))
+    ov = max(0.0, min(0.45, float(overlap)))
+    tile_w = int(math.ceil(width / max(1.0, cols - ov * (cols - 1))))
+    tile_h = int(math.ceil(height / max(1.0, rows - ov * (rows - 1))))
+    step_x = max(1, int(round(tile_w * (1.0 - ov))))
+    step_y = max(1, int(round(tile_h * (1.0 - ov))))
+    tiles: List[Tuple[int, int, int, int]] = []
+    for r in range(rows):
+        y1 = min(r * step_y, max(0, height - tile_h))
+        y2 = min(height, y1 + tile_h)
+        for c in range(cols):
+            x1 = min(c * step_x, max(0, width - tile_w))
+            x2 = min(width, x1 + tile_w)
+            tiles.append((int(x1), int(y1), int(x2), int(y2)))
+    return tiles
+
+
 # --------------------------------------------------------------------------- #
-# Direct inference (Model 1 -> crop -> Model 2)
+# Direct inference (Model 1 -> quality gate + padded crop -> batched Model 2)
 # --------------------------------------------------------------------------- #
 class ModuleAInference:
-    """Loads both .pt weights once (CUDA if available, else CPU) and runs the cascade."""
+    """Loads both .pt/.engine weights once (CUDA if available, else CPU) and runs the cascade."""
 
-    def __init__(self, panel_weights: Path = PANEL_WEIGHTS, defect_weights: Path = DEFECT_WEIGHTS,
-                 device: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        panel_weights: Path = PANEL_WEIGHTS,
+        defect_weights: Path = DEFECT_WEIGHTS,
+        device: Optional[str] = None,
+        calibration_path: Optional[Path] = DEFAULT_CALIBRATION_PATH,
+    ) -> None:
         import torch
         from ultralytics import YOLO
         for w in (panel_weights, defect_weights):
@@ -104,6 +191,7 @@ class ModuleAInference:
         self.condition_model = YOLO(str(defect_weights))
         self.panel_names = dict(self.panel_model.names)
         self.condition_names = dict(self.condition_model.names)
+        self.calibration = load_calibration(calibration_path) if calibration_path is not None else None
 
     @staticmethod
     def _read(image: Any):
@@ -115,47 +203,175 @@ class ModuleAInference:
             return arr
         return image                      # assumed BGR ndarray
 
-    def infer(self, image: Any, image_id: str = "image", conf: float = MODEL1_CONF,
-              condition_conf: float = CONDITION_CONF, model2_conf: float = MODEL2_CONF) -> Dict[str, Any]:
-        """Run the cascade on one image (path or BGR array). Same structure as module_a_all_results.json,
-        plus ``image_size`` and, per detection, ``model1_confidence`` / ``condition_detail``."""
+    def _predict_stage1_boxes(
+        self,
+        img: Any,
+        *,
+        conf: float,
+        tiled: bool = False,
+        tile_overlap: float = 0.20,
+        tile_iou_thr: float = 0.45,
+    ) -> List[Tuple[int, int, int, int, float]]:
+        height, width = img.shape[:2]
+        if not tiled:
+            panel_res = self.panel_model.predict(source=img, imgsz=640, conf=conf, device=self.device, verbose=False)
+            out: List[Tuple[int, int, int, int, float]] = []
+            for box in panel_res[0].boxes:
+                x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
+                x1 = max(0, min(x1, width - 1))
+                y1 = max(0, min(y1, height - 1))
+                x2 = max(x1 + 1, min(x2, width))
+                y2 = max(y1 + 1, min(y2, height))
+                out.append((x1, y1, x2, y2, float(box.conf[0])))
+            return out
+
+        # Batched 2x2 SAHI-style tiles + full-frame context pass
+        tile_coords = slice_image_tiles(width, height, grid=(2, 2), overlap=tile_overlap)
+        batch_imgs = [img] + [img[ty1:ty2, tx1:tx2] for tx1, ty1, tx2, ty2 in tile_coords]
+        offsets = [(0, 0)] + [(tx1, ty1) for tx1, ty1, _, _ in tile_coords]
+        results = self.panel_model.predict(source=batch_imgs, imgsz=640, conf=conf, device=self.device, verbose=False)
+        raw_boxes: List[Tuple[float, float, float, float, float]] = []
+        for res, (ox, oy) in zip(results, offsets):
+            for box in res.boxes:
+                bx1, by1, bx2, by2 = box.xyxy[0].tolist()
+                gx1 = max(0.0, min(bx1 + ox, float(width - 1)))
+                gy1 = max(0.0, min(by1 + oy, float(height - 1)))
+                gx2 = max(gx1 + 1.0, min(bx2 + ox, float(width)))
+                gy2 = max(gy1 + 1.0, min(by2 + oy, float(height)))
+                raw_boxes.append((gx1, gy1, gx2, gy2, float(box.conf[0])))
+        return merge_tiled_boxes(raw_boxes, iou_thr=tile_iou_thr)
+
+    def infer(
+        self,
+        image: Any,
+        image_id: str = "image",
+        conf: float = MODEL1_CONF,
+        condition_conf: float = CONDITION_CONF,
+        model2_conf: float = MODEL2_CONF,
+        *,
+        min_crop_px: int = DEFAULT_MIN_CROP_PX,
+        crop_pad_ratio: float = DEFAULT_CROP_PAD_RATIO,
+        tiled: bool = False,
+        tile_overlap: float = 0.20,
+        stage2_imgsz: Optional[int] = None,
+        stage2_batch_size: int = DEFAULT_STAGE2_BATCH,
+        calibration: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Run the upgraded cascade on one image (path or BGR array):
+        - Optional 2x2 SAHI-style tiled Stage-1 pass for small aerial panels.
+        - Crop quality gate (`min_crop_px`) + context padding (`crop_pad_ratio`) so sub-24px boxes
+          are never upscaled into hallucinated defects.
+        - Batched Stage-2 inference over all valid crops + optional temperature/class calibration."""
         conf = float(max(0.01, min(0.99, conf)))
         condition_conf = float(max(0.01, min(0.99, condition_conf)))
         model2_conf = float(max(0.01, min(condition_conf, model2_conf)))
+        min_crop_px = max(0, int(min_crop_px))
+        pad_ratio = max(0.0, min(0.5, float(crop_pad_ratio)))
+        stage2_batch_size = max(1, int(stage2_batch_size))
+
+        cal = calibration if calibration is not None else self.calibration
+        eff_imgsz = stage2_imgsz if stage2_imgsz is not None else (cal.get("stage2_imgsz", DEFAULT_STAGE2_IMGSZ) if isinstance(cal, Mapping) else DEFAULT_STAGE2_IMGSZ)
+        stage2_imgsz = max(64, int(eff_imgsz))
+        temperature = float(cal.get("temperature", 1.0)) if isinstance(cal, Mapping) else 1.0
+        class_thresholds = dict(cal.get("class_thresholds", {})) if isinstance(cal, Mapping) else {}
+
         img = self._read(image)
         height, width = img.shape[:2]
-        panel_res = self.panel_model.predict(source=img, imgsz=640, conf=conf, device=self.device, verbose=False)
+        stage1_boxes = self._predict_stage1_boxes(img, conf=conf, tiled=tiled, tile_overlap=tile_overlap)
+
+        # Prepare detection slots + collect crops that pass resolution gate for batched Stage-2 inference
         detections: List[Dict[str, Any]] = []
-        for i, box in enumerate(panel_res[0].boxes):
-            x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
-            x1 = max(0, min(x1, width - 1))
-            y1 = max(0, min(y1, height - 1))
-            x2 = max(x1 + 1, min(x2, width))
-            y2 = max(y1 + 1, min(y2, height))
-            crop = img[y1:y2, x1:x2]
-            if crop.size == 0:
+        valid_indices: List[int] = []
+        valid_crops: List[Any] = []
+        gated_low_res = 0
+
+        for i, (x1, y1, x2, y2, m1_conf) in enumerate(stage1_boxes):
+            bw, bh = x2 - x1, y2 - y1
+            entry: Dict[str, Any] = {
+                "panel_id": f"P{i + 1:03d}",
+                "condition": None,
+                "status": "Uncertain",
+                "confidence": 0.0,
+                "bounding_box": [x1, y1, x2, y2],
+                "model1_confidence": round(float(m1_conf), 4),
+                "condition_detail": None,
+                "crop_size": [int(bw), int(bh)],
+            }
+            if bw <= 0 or bh <= 0:
+                entry["skip_reason"] = "empty_crop"
+                detections.append(entry)
                 continue
-            cond_res = self.condition_model.predict(source=crop, imgsz=640, conf=model2_conf, device=self.device,
-                                                    verbose=False)
-            valid: List[Tuple[str, float, str]] = []
-            for cb in cond_res[0].boxes:
-                detail = self.condition_names[int(cb.cls[0])]
-                mapped = CONDITION_MAPPING.get(detail)
-                if mapped is not None:                       # Snow (None) is ignored
-                    valid.append((mapped, float(cb.conf[0]), detail))
-            final_condition, status, cond_conf, detail_name = None, "Uncertain", 0.0, None
-            if valid:
-                best, cond_conf, detail_name = max(valid, key=lambda v: v[1])
-                if cond_conf >= condition_conf:
-                    final_condition, status = best, "Classified"
-            detections.append({
-                "panel_id": f"P{i + 1:03d}", "condition": final_condition, "status": status,
-                "confidence": round(cond_conf, 4), "bounding_box": [x1, y1, x2, y2],
-                "model1_confidence": round(float(box.conf[0]), 4), "condition_detail": detail_name,
-            })
-        return {"image_id": Path(str(image_id)).stem if isinstance(image, (str, Path)) else str(image_id),
-                "image_size": [int(width), int(height)], "detections": detections,
-                "thresholds": {"model1_conf": conf, "model2_conf": model2_conf, "condition_conf": condition_conf}}
+            if min(bw, bh) < min_crop_px:
+                entry["skip_reason"] = "crop_too_small"
+                gated_low_res += 1
+                detections.append(entry)
+                continue
+
+            pad_x = int(round(bw * pad_ratio))
+            pad_y = int(round(bh * pad_ratio))
+            px1 = max(0, x1 - pad_x)
+            py1 = max(0, y1 - pad_y)
+            px2 = min(width, x2 + pad_x)
+            py2 = min(height, y2 + pad_y)
+            crop = img[py1:py2, px1:px2]
+            if crop.size == 0:
+                entry["skip_reason"] = "empty_crop"
+                detections.append(entry)
+                continue
+
+            valid_indices.append(len(detections))
+            valid_crops.append(crop)
+            detections.append(entry)
+
+        # Batched Stage-2 condition inference across all quality-gated crops
+        for start in range(0, len(valid_crops), stage2_batch_size):
+            chunk_crops = valid_crops[start : start + stage2_batch_size]
+            chunk_idxs = valid_indices[start : start + stage2_batch_size]
+            cond_results = self.condition_model.predict(
+                source=chunk_crops,
+                imgsz=stage2_imgsz,
+                conf=model2_conf,
+                device=self.device,
+                verbose=False,
+            )
+            for det_idx, cond_res in zip(chunk_idxs, cond_results):
+                valid: List[Tuple[str, float, float, str]] = []
+                for cb in cond_res.boxes:
+                    detail = self.condition_names[int(cb.cls[0])]
+                    mapped = CONDITION_MAPPING.get(detail)
+                    if mapped is not None:                       # Snow (None) is ignored
+                        raw_c = float(cb.conf[0])
+                        cal_c = apply_temperature_scaling(raw_c, temperature)
+                        valid.append((mapped, cal_c, raw_c, detail))
+                if valid:
+                    best, cal_conf, raw_conf, detail_name = max(valid, key=lambda v: v[1])
+                    cls_thr = float(class_thresholds.get(best, condition_conf))
+                    detections[det_idx]["confidence"] = round(cal_conf, 4)
+                    detections[det_idx]["raw_condition_confidence"] = round(raw_conf, 4)
+                    detections[det_idx]["condition_detail"] = detail_name
+                    if cal_conf >= cls_thr:
+                        detections[det_idx]["condition"] = best
+                        detections[det_idx]["status"] = "Classified"
+
+        return {
+            "image_id": Path(str(image_id)).stem if isinstance(image, (str, Path)) else str(image_id),
+            "image_size": [int(width), int(height)],
+            "detections": detections,
+            "quality_summary": {
+                "total_panels": len(detections),
+                "stage2_evaluated": len(valid_crops),
+                "gated_low_res": gated_low_res,
+                "tiled": bool(tiled),
+                "temperature": round(temperature, 4),
+            },
+            "thresholds": {
+                "model1_conf": conf,
+                "model2_conf": model2_conf,
+                "condition_conf": condition_conf,
+                "min_crop_px": min_crop_px,
+                "stage2_imgsz": stage2_imgsz,
+            },
+        }
 
 
 # --------------------------------------------------------------------------- #

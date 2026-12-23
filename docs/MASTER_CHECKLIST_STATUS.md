@@ -81,5 +81,11 @@ Verified against the live codebase and automated test suite (`python tests/test_
 - [x] `requirements.txt`, `requirements_jetson.txt`, `start_dashboard.bat`, `start_dashboard.sh`, `pipeline/jetson_edge_runner.py`, `docs/PROJECT_STRUCTURE.md`, `docs/MASTER_CHECKLIST_STATUS.md`, and SQLite backup utility verified.
 
 ## Section 17 — Final Acceptance Summary
+- [x] **All-4-Module AI Reliability & Validation Verified:**
+  - **Module A:** Batched Stage-2, `min_crop_px=24` gate, 2×2 SAHI tiling, `RdkX5BpuBackend` decoder, live validation on `kwmk/solar_panel_dataset` + `SIL-IoT / SPDD-3K` (`T=4.0`, unseen test `ECE 0.5146 → 0.3133`, `96.59%` fault precision).
+  - **Module B:** Pure-stdlib `PureJsonGBDT` track verifier + Hard Physics Shield (`F1=0.9831`, `ECE=0.0121`, `98.09%` FP suppression).
+  - **Module C:** Native PyTorch `Depth-Anything-V2-Small` (99.2 MB, Apache-2.0) + `PureJsonRiskGBDT` (`F1=0.9964`, **0 collisions / 100% safe**).
+  - **Module D:** Live `RandomForest` (`F1=0.8676`), `RidgeRegression` (`R²=0.9345`, 90% CI) & directional `StandardScaler → IsolationForest` Pipeline.
+  - All suites passing: `test_ai_reliability_suite.py` and `test_system_suite.py`.
 - [x] **Ready for demonstration, post-flight real drone image analysis, and Jetson bench integration.**
 - [!] **Remaining hardware-only step for live autonomous air-to-ground flight:** Connect a physical Pixhawk/PX4/ArduPilot flight controller + camera to the Jetson running `pipeline/jetson_edge_runner.py --mavlink ...`.

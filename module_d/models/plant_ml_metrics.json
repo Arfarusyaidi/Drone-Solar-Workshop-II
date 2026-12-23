@@ -1,0 +1,602 @@
+{
+  "trained_at": "2026-12-23 15:06:25",
+  "train_duration_s": 2.55,
+  "sklearn_version": "1.10.0",
+  "legacy_benchmark_warning": "Static legacy CSVs (benchmark_summary.csv acc=1.0, model_comparison.csv R2=0.9996, overall_summary.json 65.2% anomaly rate) are preserved as archived historical artifacts only and are superseded by these strictly causal temporal-holdout models.",
+  "classifier": {
+    "best_model": "RandomForest",
+    "task": "Next-day inverter underperformance risk (leakage-free lag features)",
+    "split_strategy": "Temporal holdout (train < 2024-06-25, test >= 2024-06-25)",
+    "n_train": 7392,
+    "n_test": 2016,
+    "positive_rate_test_pct": 3.27,
+    "metrics": {
+      "model": "RandomForest",
+      "accuracy": 0.9911,
+      "precision": 0.8429,
+      "recall": 0.8939,
+      "f1": 0.8676,
+      "roc_auc": 0.9863,
+      "pr_auc": 0.9285,
+      "tp": 59,
+      "fp": 11,
+      "tn": 1939,
+      "fn": 7
+    },
+    "leaderboard": [
+      {
+        "model": "RandomForest",
+        "accuracy": 0.9911,
+        "precision": 0.8429,
+        "recall": 0.8939,
+        "f1": 0.8676,
+        "roc_auc": 0.9863,
+        "pr_auc": 0.9285,
+        "tp": 59,
+        "fp": 11,
+        "tn": 1939,
+        "fn": 7
+      },
+      {
+        "model": "HistGradientBoosting",
+        "accuracy": 0.9792,
+        "precision": 0.6277,
+        "recall": 0.8939,
+        "f1": 0.7375,
+        "roc_auc": 0.9894,
+        "pr_auc": 0.8475,
+        "tp": 59,
+        "fp": 35,
+        "tn": 1915,
+        "fn": 7
+      },
+      {
+        "model": "LogisticRegression",
+        "accuracy": 0.7242,
+        "precision": 0.101,
+        "recall": 0.9394,
+        "f1": 0.1824,
+        "roc_auc": 0.9527,
+        "pr_auc": 0.8709,
+        "tp": 62,
+        "fp": 552,
+        "tn": 1398,
+        "fn": 4
+      }
+    ],
+    "features": [
+      "lag1_energy_kWh",
+      "lag2_energy_kWh",
+      "lag1_perf_ratio",
+      "lag2_perf_ratio",
+      "roll3_perf_ratio",
+      "roll7_perf_ratio",
+      "lag1_underperf_flag",
+      "roll3_underperf_count",
+      "roll7_underperf_count",
+      "cluster_median_lag1_kWh",
+      "weekday",
+      "Cluster"
+    ],
+    "clusters": [
+      "CLUSTER01",
+      "CLUSTER02",
+      "CLUSTER03",
+      "CLUSTER04",
+      "CLUSTER05",
+      "CLUSTER06",
+      "CLUSTER07",
+      "CLUSTER08",
+      "CLUSTER09",
+      "CLUSTER10",
+      "CLUSTER11",
+      "CLUSTER12",
+      "CLUSTER13"
+    ]
+  },
+  "regressor": {
+    "best_model": "RidgeRegression",
+    "task": "Cluster daily Energy_kWh forecasting from weather & lag telemetry",
+    "split_strategy": "Temporal holdout (train < 2024-06-29, test >= 2024-06-29)",
+    "n_train": 52,
+    "n_test": 26,
+    "n_total_refit": 78,
+    "metrics": {
+      "model": "RidgeRegression",
+      "r2": 0.9345,
+      "mae_kwh": 1278.18,
+      "rmse_kwh": 1531.4,
+      "mape_pct": 18.75
+    },
+    "expanding_cv": {
+      "n_folds": 4,
+      "cv_mean_mae_kwh": 3576.34,
+      "cv_mean_r2": -22.6821,
+      "residual_std_kwh": 4246.57
+    },
+    "small_sample_note": "Trained on 78 cluster-days (6 dates); 90% prediction intervals (+/- 6986 kWh) are reported alongside point forecasts.",
+    "leaderboard": [
+      {
+        "model": "RidgeRegression",
+        "r2": 0.9345,
+        "mae_kwh": 1278.18,
+        "rmse_kwh": 1531.4,
+        "mape_pct": 18.75
+      },
+      {
+        "model": "HistGradientBoostingRegressor",
+        "r2": -0.4649,
+        "mae_kwh": 6147.41,
+        "rmse_kwh": 7239.78,
+        "mape_pct": 91.74
+      },
+      {
+        "model": "RandomForestRegressor",
+        "r2": -1.0955,
+        "mae_kwh": 6785.78,
+        "rmse_kwh": 8659.03,
+        "mape_pct": 109.36
+      }
+    ],
+    "features": [
+      "Irradiance_Whm2",
+      "Irradiance_max_Wm2",
+      "Ambient_mean",
+      "Ambient_max",
+      "PVTemp_mean",
+      "PVTemp_max",
+      "lag1_kWh",
+      "lag2_kWh",
+      "roll3_kWh",
+      "roll7_kWh",
+      "weekday",
+      "is_weekend",
+      "Cluster"
+    ],
+    "clusters": [
+      "CLUSTER01",
+      "CLUSTER02",
+      "CLUSTER03",
+      "CLUSTER04",
+      "CLUSTER05",
+      "CLUSTER06",
+      "CLUSTER07",
+      "CLUSTER08",
+      "CLUSTER09",
+      "CLUSTER10",
+      "CLUSTER11",
+      "CLUSTER12",
+      "CLUSTER13"
+    ],
+    "feature_medians": {
+      "Irradiance_Whm2": 3996.252,
+      "Irradiance_max_Wm2": 904.0,
+      "Ambient_mean": 29.599,
+      "Ambient_max": 34.2,
+      "PVTemp_mean": 35.361,
+      "PVTemp_max": 52.33,
+      "lag1_kWh": 17513.073,
+      "lag2_kWh": 17125.118,
+      "roll3_kWh": 17698.372,
+      "roll7_kWh": 15580.04,
+      "weekday": 3.5,
+      "is_weekend": 0.0
+    }
+  },
+  "anomaly": {
+    "model": "Pipeline(StandardScaler -> IsolationForest) + Directional Underperformance Gate",
+    "feature_cols": [
+      "mean_rel_output",
+      "min_rel_output",
+      "std_rel_output",
+      "underperf_rate_pct",
+      "p10_perf_ratio"
+    ],
+    "n_clusters": 13,
+    "flagged_clusters": [
+      "CLUSTER11",
+      "CLUSTER06"
+    ],
+    "high_output_outliers": [
+      "CLUSTER13"
+    ],
+    "cluster_rankings": [
+      {
+        "Cluster": "CLUSTER11",
+        "mean_rel_output": 0.9396,
+        "min_rel_output": 0.9025,
+        "std_rel_output": 0.0225,
+        "underperf_rate_pct": 10.26,
+        "mean_perf_ratio": 0.914,
+        "p10_perf_ratio": 0.0,
+        "anomaly_score_0_100": 100.0,
+        "is_statistical_outlier": true,
+        "is_anomaly": true,
+        "priority": "P1 \u2014 Dispatch Drone"
+      },
+      {
+        "Cluster": "CLUSTER06",
+        "mean_rel_output": 1.0066,
+        "min_rel_output": 0.9349,
+        "std_rel_output": 0.0496,
+        "underperf_rate_pct": 16.03,
+        "mean_perf_ratio": 0.904,
+        "p10_perf_ratio": 0.0,
+        "anomaly_score_0_100": 97.2,
+        "is_statistical_outlier": true,
+        "is_anomaly": true,
+        "priority": "P1 \u2014 Dispatch Drone"
+      },
+      {
+        "Cluster": "CLUSTER13",
+        "mean_rel_output": 1.1425,
+        "min_rel_output": 1.0,
+        "std_rel_output": 0.0575,
+        "underperf_rate_pct": 8.33,
+        "mean_perf_ratio": 0.9314,
+        "p10_perf_ratio": 0.8514,
+        "anomaly_score_0_100": 82.5,
+        "is_statistical_outlier": true,
+        "is_anomaly": false,
+        "priority": "Outlier (High Output \u2014 Verify Meter)"
+      },
+      {
+        "Cluster": "CLUSTER12",
+        "mean_rel_output": 1.0212,
+        "min_rel_output": 0.981,
+        "std_rel_output": 0.0232,
+        "underperf_rate_pct": 13.72,
+        "mean_perf_ratio": 0.9163,
+        "p10_perf_ratio": 0.7437,
+        "anomaly_score_0_100": 39.7,
+        "is_statistical_outlier": false,
+        "is_anomaly": false,
+        "priority": "Normal"
+      },
+      {
+        "Cluster": "CLUSTER05",
+        "mean_rel_output": 1.0531,
+        "min_rel_output": 1.0,
+        "std_rel_output": 0.024,
+        "underperf_rate_pct": 12.56,
+        "mean_perf_ratio": 0.912,
+        "p10_perf_ratio": 0.7816,
+        "anomaly_score_0_100": 37.0,
+        "is_statistical_outlier": false,
+        "is_anomaly": false,
+        "priority": "Normal"
+      },
+      {
+        "Cluster": "CLUSTER01",
+        "mean_rel_output": 1.0548,
+        "min_rel_output": 0.9948,
+        "std_rel_output": 0.0425,
+        "underperf_rate_pct": 7.82,
+        "mean_perf_ratio": 0.9319,
+        "p10_perf_ratio": 0.8876,
+        "anomaly_score_0_100": 32.6,
+        "is_statistical_outlier": false,
+        "is_anomaly": false,
+        "priority": "Normal"
+      },
+      {
+        "Cluster": "CLUSTER02",
+        "mean_rel_output": 0.9929,
+        "min_rel_output": 0.9152,
+        "std_rel_output": 0.0429,
+        "underperf_rate_pct": 7.36,
+        "mean_perf_ratio": 0.9363,
+        "p10_perf_ratio": 0.8289,
+        "anomaly_score_0_100": 28.9,
+        "is_statistical_outlier": false,
+        "is_anomaly": false,
+        "priority": "Normal"
+      },
+      {
+        "Cluster": "CLUSTER04",
+        "mean_rel_output": 0.9816,
+        "min_rel_output": 0.9354,
+        "std_rel_output": 0.0258,
+        "underperf_rate_pct": 10.26,
+        "mean_perf_ratio": 0.9027,
+        "p10_perf_ratio": 0.7985,
+        "anomaly_score_0_100": 18.3,
+        "is_statistical_outlier": false,
+        "is_anomaly": false,
+        "priority": "Normal"
+      },
+      {
+        "Cluster": "CLUSTER09",
+        "mean_rel_output": 1.0025,
+        "min_rel_output": 0.9708,
+        "std_rel_output": 0.016,
+        "underperf_rate_pct": 6.79,
+        "mean_perf_ratio": 0.9604,
+        "p10_perf_ratio": 0.9206,
+        "anomaly_score_0_100": 10.8,
+        "is_statistical_outlier": false,
+        "is_anomaly": false,
+        "priority": "Normal"
+      },
+      {
+        "Cluster": "CLUSTER10",
+        "mean_rel_output": 0.9898,
+        "min_rel_output": 0.9588,
+        "std_rel_output": 0.0136,
+        "underperf_rate_pct": 6.67,
+        "mean_perf_ratio": 0.925,
+        "p10_perf_ratio": 0.8545,
+        "anomaly_score_0_100": 6.7,
+        "is_statistical_outlier": false,
+        "is_anomaly": false,
+        "priority": "Normal"
+      },
+      {
+        "Cluster": "CLUSTER08",
+        "mean_rel_output": 0.9829,
+        "min_rel_output": 0.9448,
+        "std_rel_output": 0.0157,
+        "underperf_rate_pct": 6.92,
+        "mean_perf_ratio": 0.9567,
+        "p10_perf_ratio": 0.8767,
+        "anomaly_score_0_100": 6.0,
+        "is_statistical_outlier": false,
+        "is_anomaly": false,
+        "priority": "Normal"
+      },
+      {
+        "Cluster": "CLUSTER07",
+        "mean_rel_output": 0.9828,
+        "min_rel_output": 0.9559,
+        "std_rel_output": 0.019,
+        "underperf_rate_pct": 6.67,
+        "mean_perf_ratio": 0.9486,
+        "p10_perf_ratio": 0.9253,
+        "anomaly_score_0_100": 5.4,
+        "is_statistical_outlier": false,
+        "is_anomaly": false,
+        "priority": "Normal"
+      },
+      {
+        "Cluster": "CLUSTER03",
+        "mean_rel_output": 1.0225,
+        "min_rel_output": 0.9568,
+        "std_rel_output": 0.0259,
+        "underperf_rate_pct": 7.69,
+        "mean_perf_ratio": 0.922,
+        "p10_perf_ratio": 0.8461,
+        "anomaly_score_0_100": 0.0,
+        "is_statistical_outlier": false,
+        "is_anomaly": false,
+        "priority": "Normal"
+      }
+    ]
+  },
+  "top_risk_inverters": [
+    {
+      "Cluster": "CLUSTER11",
+      "Inverter": "AC13-IVR02",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.0,
+      "roll7_perf_ratio": 0.0,
+      "roll7_underperf_count": 7.0,
+      "risk_pct": 99.7
+    },
+    {
+      "Cluster": "CLUSTER12",
+      "Inverter": "AC13-IVR01",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.7294841576854567,
+      "roll7_perf_ratio": 0.7302601798347473,
+      "roll7_underperf_count": 7.0,
+      "risk_pct": 98.7
+    },
+    {
+      "Cluster": "CLUSTER12",
+      "Inverter": "AC01-IVR01",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.7502449966114301,
+      "roll7_perf_ratio": 0.7770968703723772,
+      "roll7_underperf_count": 7.0,
+      "risk_pct": 98.4
+    },
+    {
+      "Cluster": "CLUSTER04",
+      "Inverter": "AC02-IVR02",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.7674901421546801,
+      "roll7_perf_ratio": 0.7824810825458204,
+      "roll7_underperf_count": 7.0,
+      "risk_pct": 97.3
+    },
+    {
+      "Cluster": "CLUSTER06",
+      "Inverter": "AC01-IVR02",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.7639913212835084,
+      "roll7_perf_ratio": 0.7565383691712844,
+      "roll7_underperf_count": 7.0,
+      "risk_pct": 97.3
+    },
+    {
+      "Cluster": "CLUSTER06",
+      "Inverter": "AC12-IVR01",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.758963528515624,
+      "roll7_perf_ratio": 0.7563465270450976,
+      "roll7_underperf_count": 7.0,
+      "risk_pct": 96.4
+    },
+    {
+      "Cluster": "CLUSTER05",
+      "Inverter": "AC04-IVR02",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.7871918761396046,
+      "roll7_perf_ratio": 0.7809906239155854,
+      "roll7_underperf_count": 7.0,
+      "risk_pct": 95.5
+    },
+    {
+      "Cluster": "CLUSTER03",
+      "Inverter": "AC07-IVR01",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.32427443438258063,
+      "roll7_perf_ratio": 0.04723442071466004,
+      "roll7_underperf_count": 7.0,
+      "risk_pct": 90.8
+    },
+    {
+      "Cluster": "CLUSTER06",
+      "Inverter": "AC11-IVR02",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.7945178404475268,
+      "roll7_perf_ratio": 0.8118164824964401,
+      "roll7_underperf_count": 4.0,
+      "risk_pct": 84.2
+    },
+    {
+      "Cluster": "CLUSTER05",
+      "Inverter": "AC05-IVR02",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.796198485272977,
+      "roll7_perf_ratio": 0.7989259562686983,
+      "roll7_underperf_count": 4.0,
+      "risk_pct": 83.8
+    },
+    {
+      "Cluster": "CLUSTER06",
+      "Inverter": "AC01-IVR01",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.8083642573679148,
+      "roll7_perf_ratio": 0.7902620742412864,
+      "roll7_underperf_count": 4.0,
+      "risk_pct": 82.1
+    },
+    {
+      "Cluster": "CLUSTER06",
+      "Inverter": "AC12-IVR02",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.8229079918364989,
+      "roll7_perf_ratio": 0.8427355533407644,
+      "roll7_underperf_count": 0.0,
+      "risk_pct": 43.8
+    },
+    {
+      "Cluster": "CLUSTER05",
+      "Inverter": "AC06-IVR02",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.8079194778830565,
+      "roll7_perf_ratio": 0.82986152174555,
+      "roll7_underperf_count": 0.0,
+      "risk_pct": 39.4
+    },
+    {
+      "Cluster": "CLUSTER05",
+      "Inverter": "AC06-IVR01",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.8172292161356549,
+      "roll7_perf_ratio": 0.8321315057138224,
+      "roll7_underperf_count": 0.0,
+      "risk_pct": 37.8
+    },
+    {
+      "Cluster": "CLUSTER06",
+      "Inverter": "AC08-IVR01",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.8190971736431731,
+      "roll7_perf_ratio": 0.8575688944311154,
+      "roll7_underperf_count": 0.0,
+      "risk_pct": 34.9
+    },
+    {
+      "Cluster": "CLUSTER05",
+      "Inverter": "AC04-IVR01",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.828187793082226,
+      "roll7_perf_ratio": 0.8467812475686965,
+      "roll7_underperf_count": 0.0,
+      "risk_pct": 34.0
+    },
+    {
+      "Cluster": "CLUSTER06",
+      "Inverter": "AC07-IVR02",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.8297901163010191,
+      "roll7_perf_ratio": 0.8540127169889179,
+      "roll7_underperf_count": 0.0,
+      "risk_pct": 31.1
+    },
+    {
+      "Cluster": "CLUSTER04",
+      "Inverter": "AC01-IVR02",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.8370743538591342,
+      "roll7_perf_ratio": 0.8343450070740615,
+      "roll7_underperf_count": 0.0,
+      "risk_pct": 28.2
+    },
+    {
+      "Cluster": "CLUSTER02",
+      "Inverter": "AC02-IVR01",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.8258186293801653,
+      "roll7_perf_ratio": 0.8489081828121863,
+      "roll7_underperf_count": 0.0,
+      "risk_pct": 25.2
+    },
+    {
+      "Cluster": "CLUSTER05",
+      "Inverter": "AC05-IVR01",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.847741917705037,
+      "roll7_perf_ratio": 0.8594011147810628,
+      "roll7_underperf_count": 0.0,
+      "risk_pct": 20.2
+    },
+    {
+      "Cluster": "CLUSTER12",
+      "Inverter": "AC13-IVR02",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.8891079964255084,
+      "roll7_perf_ratio": 0.8692662824416748,
+      "roll7_underperf_count": 0.0,
+      "risk_pct": 20.2
+    },
+    {
+      "Cluster": "CLUSTER04",
+      "Inverter": "AC04-IVR02",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.8289691510322755,
+      "roll7_perf_ratio": 0.8447010877127469,
+      "roll7_underperf_count": 0.0,
+      "risk_pct": 19.1
+    },
+    {
+      "Cluster": "CLUSTER04",
+      "Inverter": "AC02-IVR01",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.8240002558243076,
+      "roll7_perf_ratio": 0.8416666650979112,
+      "roll7_underperf_count": 0.0,
+      "risk_pct": 19.1
+    },
+    {
+      "Cluster": "CLUSTER05",
+      "Inverter": "AC13-IVR02",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.8741531904339798,
+      "roll7_perf_ratio": 0.8521728851631644,
+      "roll7_underperf_count": 2.0,
+      "risk_pct": 18.7
+    },
+    {
+      "Cluster": "CLUSTER10",
+      "Inverter": "AC04-IVR01",
+      "Date": "2024-06-30",
+      "lag1_perf_ratio": 0.8619332475376865,
+      "roll7_perf_ratio": 0.8393308950792957,
+      "roll7_underperf_count": 0.0,
+      "risk_pct": 17.3
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "trained_at": "2026-12-23 15:05:15",
+  "train_duration_s": 28.44,
+  "model": "Safety-Shielded Maneuver Risk GBDT (Pure-JSON Stdlib) + Depth-Anything-V2-Small Adapter",
+  "split_strategy": "Strict scenario-level holdout (16 train / 3 cal / 5 unseen 3D gauntlets)",
+  "n_train": 5683,
+  "n_cal": 1073,
+  "n_test": 1763,
+  "metrics": {
+    "accuracy": 0.9972,
+    "precision": 0.9957,
+    "recall": 0.9971,
+    "f1": 0.9964,
+    "roc_auc": 0.9987,
+    "pr_auc": 0.9962,
+    "brier": 0.0031
+  },
+  "closed_loop_safety": {
+    "scenarios_tested": 5,
+    "collisions": 0,
+    "collision_free_rate_pct": 100.0,
+    "goals_reached": 5,
+    "min_anisotropic_clearance": 1.008,
+    "mean_vertical_excursion_m": 0.0
+  },
+  "runtime_verification": {
+    "pure_json_parity_max_err": 1.3e-07,
+    "pure_stdlib_latency_us_per_candidate": 12.43,
+    "n_trees": 40
+  },
+  "feature_importances": {
+    "heading_change_rad": 0.3922,
+    "dz_from_nominal_m": 0.2952,
+    "goal_progress_ratio": 0.1401,
+    "min_aniso_end": 0.0647,
+    "near_top_unknown_pole": 0.0483,
+    "min_aniso_mid": 0.0381,
+    "abs_pitch_off_rad": 0.02,
+    "abs_yaw_off_rad": 0.0009,
+    "nearby_obstacle_count": 0.0003,
+    "speed_mps": 0.0
+  }
+}

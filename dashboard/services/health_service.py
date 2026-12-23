@@ -47,11 +47,13 @@ def collect_system_health() -> Dict[str, Any]:
         "detail": f"Streamlit {st.__version__} on Python {sys.version.split()[0]}",
     }
 
-    # 2. Module A — YOLO26n weights & torch device
+    # 2. Module A — YOLO26n weights, calibration & audit metrics
     w1 = MOD_A_DIR / "solar_panel_model_best.pt"
     w2 = MOD_A_DIR / "solar_defect_model_best.pt"
     e1 = MOD_A_DIR / "solar_panel_model_best.engine"
     e2 = MOD_A_DIR / "solar_defect_model_best.engine"
+    cal_a_file = MOD_A_DIR / "models" / "calibration.json"
+    met_a_file = MOD_A_DIR / "models" / "module_a_metrics.json"
     cuda_info = "CPU"
     try:
         import torch
@@ -59,17 +61,40 @@ def collect_system_health() -> Dict[str, Any]:
     except Exception as exc:
         cuda_info = f"torch unavailable ({exc})"
     mod_a_ok = w1.is_file() and w2.is_file()
+    cal_note = ""
+    if cal_a_file.is_file():
+        try:
+            ca = json.loads(cal_a_file.read_text(encoding="utf-8"))
+            cal_note = f" · Calibrated (T={ca.get('temperature', 1.0)}, min_crop={ca.get('min_crop_px', 24)}px)"
+        except Exception:
+            cal_note = " · Calibration present"
+    if met_a_file.is_file():
+        try:
+            ma = json.loads(met_a_file.read_text(encoding="utf-8"))
+            ldv = ma.get("labeled_dataset_validation") or {}
+            if ldv.get("status") == "validated":
+                s1_m = (ldv.get("stage1_panel") or {}).get("map50")
+                s2_op = ((ldv.get("stage2_defect") or {}).get("operational_calibration_and_holdout") or {}).get("test_holdout_metrics") or {}
+                s1_str = f"S1 mAP50={s1_m:.2f}" if isinstance(s1_m, (int, float)) else "S1 validated"
+                s2_str = f", S2 ECE={s2_op['ece_after']:.3f}" if "ece_after" in s2_op else ""
+                cal_note += f" · Validated ({s1_str}{s2_str})"
+            else:
+                cal_note += " · Audit metrics ready"
+        except Exception:
+            cal_note += " · Audit metrics ready"
     mod_a = {
         "status": "Healthy" if mod_a_ok else "Error",
         "detail": (
             f"Weights ready ({w1.stat().st_size / 1e6:.1f} MB + {w2.stat().st_size / 1e6:.1f} MB) · "
-            f"TensorRT engines: {'present' if (e1.is_file() and e2.is_file()) else 'not exported'} · Compute: {cuda_info}"
+            f"TensorRT engines: {'present' if (e1.is_file() and e2.is_file()) else 'not exported'} · Compute: {cuda_info}{cal_note}"
             if mod_a_ok else "Missing one or both YOLO26n .pt weight files in module_a/"
         ),
     }
 
-    # 3. Module B — stdlib-only edge engine & active GeoJSON output
+    # 3. Module B — stdlib-only edge engine, pure-JSON GBDT verifier & active GeoJSON output
     mod_b_file = MOD_B_DIR / "module_b_edge.py"
+    mod_b_ml_file = MOD_B_DIR / "models" / "track_verifier_model.json"
+    mod_b_met_file = MOD_B_DIR / "models" / "module_b_metrics.json"
     missing_out = PA.missing_outputs(PA.REAL_OUTPUT_DIR)
     last_out_ts = "N/A"
     gj_ok = False
@@ -88,11 +113,19 @@ def collect_system_health() -> Dict[str, Any]:
         except Exception as exc:
             gj_ok = False
             last_out_ts = f"Error: {exc}"
+    mb_ml_note = ""
+    if mod_b_ml_file.is_file() and mod_b_met_file.is_file():
+        try:
+            bm = json.loads(mod_b_met_file.read_text(encoding="utf-8"))
+            bmm = bm.get("metrics") or {}
+            mb_ml_note = f" · Pure-JSON Verifier ready (F1={bmm.get('f1', 0):.2f}, ECE={bmm.get('ece', 0):.3f})"
+        except Exception:
+            mb_ml_note = " · Pure-JSON Verifier ready"
     mod_b = {
         "status": "Healthy" if (mod_b_file.is_file() and not missing_out and gj_ok) else ("Warning" if mod_b_file.is_file() else "Error"),
         "detail": (
-            f"Stdlib engine verified · Active GeoJSON valid ({feat_cnt} features) · Updated {last_out_ts}"
-            if gj_ok else f"Engine present; outputs/ issue ({', '.join(missing_out) or last_out_ts})"
+            f"Stdlib engine verified · Active GeoJSON valid ({feat_cnt} features) · Updated {last_out_ts}{mb_ml_note}"
+            if gj_ok else f"Engine present; outputs/ issue ({', '.join(missing_out) or last_out_ts}){mb_ml_note}"
         ),
     }
 
@@ -102,30 +135,62 @@ def collect_system_health() -> Dict[str, Any]:
     live_active = bool(live_snap.get("active", False))
     live_tel = live_snap.get("telemetry") or {}
 
-    # 4. Module C — Area Scanner / Telemetry (Honest hardware status)
+    # 4. Module C — Area Scanner, Telemetry & Safety-Shielded 3D Avoidance AI
     tel_csv = MOD_C_DIR / "data" / "2_drone_telemetry_per_frame.csv"
+    mod_c_risk_file = MOD_C_DIR / "models" / "avoidance_risk_model.json"
+    mod_c_met_file = MOD_C_DIR / "models" / "module_c_metrics.json"
+    mod_c_depth_onnx = MOD_C_DIR / "models" / "depth_anything_v2_small.onnx"
+    mod_c_depth_pth = MOD_C_DIR / "models" / "depth_anything_v2_vits.pth"
+    mc_ai_note = ""
+    if mod_c_risk_file.is_file() and mod_c_met_file.is_file():
+        try:
+            cm_d = json.loads(mod_c_met_file.read_text(encoding="utf-8"))
+            cl = cm_d.get("closed_loop_safety") or {}
+            if mod_c_depth_onnx.is_file():
+                depth_tag = "Depth-V2 ONNX ready"
+            elif mod_c_depth_pth.is_file():
+                depth_tag = f"Depth-V2 ViT-S ready ({mod_c_depth_pth.stat().st_size / 1e6:.1f} MB PyTorch)"
+            else:
+                depth_tag = "Depth-V2 adapter ready (weights optional)"
+            mc_ai_note = f" · 3D Risk ML ready ({cl.get('collision_free_rate_pct', 100):.0f}% safe, {depth_tag})"
+        except Exception:
+            mc_ai_note = " · 3D Risk ML ready"
     if live_connected:
         mod_c = {
             "status": "Healthy (Live Link)",
             "detail": (
                 f"Live {live_snap.get('protocol')} telemetry streaming on {live_snap.get('endpoint')} "
-                f"(mode={live_tel.get('flight_mode', 'ACTIVE')})."
+                f"(mode={live_tel.get('flight_mode', 'ACTIVE')}){mc_ai_note}."
             ),
         }
     else:
         mod_c = {
             "status": "Degraded (Replay Only)" if tel_csv.is_file() else "Error",
             "detail": (
-                "Telemetry viewer & recorded CSV operational; no live drone flight controller / MAVLink hardware connected."
+                f"Telemetry viewer & recorded CSV operational; no live drone flight controller / MAVLink hardware connected{mc_ai_note}."
                 if tel_csv.is_file() else "Recorded telemetry CSV missing in module_c/data/."
             ),
         }
 
-    # 5. Module D — Plant & Inverter Backup Datasets
+    # 5. Module D — Plant & Inverter Backup Datasets + Live ML Engine
     present_backup = [f for f in BACKUP_FILES if (MOD_D_DIR / "data" / f).is_file() or (MOD_D_DIR / f).is_file()]
+    ml_metrics_file = MOD_D_DIR / "models" / "plant_ml_metrics.json"
+    ml_bundle_file = MOD_D_DIR / "models" / "plant_ml_bundle.joblib"
+    ml_note = "Live ML: not trained yet"
+    if ml_bundle_file.is_file() and ml_metrics_file.is_file():
+        try:
+            m_d = json.loads(ml_metrics_file.read_text(encoding="utf-8"))
+            c_m = (m_d.get("classifier") or {}).get("metrics") or {}
+            r_m = (m_d.get("regressor") or {}).get("metrics") or {}
+            ml_note = (
+                f"Live ML ready ({c_m.get('model', 'Clf')} F1={c_m.get('f1', 0):.2f} · "
+                f"{r_m.get('model', 'Reg')} R²={r_m.get('r2', 0):.2f})"
+            )
+        except Exception:
+            ml_note = "Live ML bundle present"
     mod_d = {
         "status": "Healthy" if len(present_backup) == len(BACKUP_FILES) else "Warning",
-        "detail": f"{len(present_backup)}/{len(BACKUP_FILES)} plant/inverter analytics datasets verified in module_d/data/.",
+        "detail": f"{len(present_backup)}/{len(BACKUP_FILES)} plant/inverter datasets verified · {ml_note}",
     }
 
     # 6. SQLite Database

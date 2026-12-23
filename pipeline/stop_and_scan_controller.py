@@ -173,15 +173,110 @@ class RdkX5BpuBackend(InferenceBackend):
         else:
             raw_out = {}
 
-        # Post-processing hook for custom exported Bayes-E heads; returns valid schema structure
-        _ = (raw_out, condition_conf)
-        detections: List[Dict[str, Any]] = []
+        # Decode standard YOLOv8/v11/v26 BPU output tensors instead of returning an empty stub
+        detections = self.decode_yolo_bpu_output(
+            raw_out,
+            orig_w=w,
+            orig_h=h,
+            input_size=self._input_size,
+            conf_thr=conf,
+        )
         return {
             "image_id": str(image_id),
             "image_size": [w, h],
             "detections": detections,
             "thresholds": {"model1_conf": conf, "condition_conf": condition_conf},
         }
+
+    @staticmethod
+    def decode_yolo_bpu_output(
+        raw_out: Any,
+        *,
+        orig_w: int,
+        orig_h: int,
+        input_size: int = 640,
+        conf_thr: float = mod_a.MODEL1_CONF,
+        iou_thr: float = 0.45,
+        class_names: Optional[Mapping[int, str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Decode standard YOLOv8/v11/v26 anchor-free head outputs `(1, 4+C, N)` or `(1, N, 4+C)`
+        into Module A detection dictionaries with greedy NMS. Raises ValueError on invalid shapes."""
+        import numpy as np
+
+        if raw_out is None:
+            return []
+        if isinstance(raw_out, Mapping):
+            if not raw_out:
+                return []
+            tensor = next(iter(raw_out.values()))
+        elif isinstance(raw_out, (list, tuple)):
+            if not raw_out:
+                return []
+            tensor = raw_out[0]
+        else:
+            tensor = raw_out
+
+        arr = np.asarray(tensor, dtype=np.float32)
+        if arr.ndim == 3 and arr.shape[0] == 1:
+            arr = arr[0]
+        if arr.ndim != 2:
+            raise ValueError(f"Unsupported RDK X5 BPU YOLO output tensor shape: {arr.shape}")
+
+        # Normalize to (N, 4+C) where rows are candidate boxes [cx, cy, w, h, cls0, ...]
+        if (arr.shape[0] <= 85 and arr.shape[1] > arr.shape[0]) or (arr.shape[1] < 5 and arr.shape[0] >= 5):
+            arr = arr.T
+        if arr.shape[1] < 5:
+            raise ValueError(f"YOLO BPU head requires >=5 channels (xywh + >=1 class), got shape {arr.shape}")
+
+        cx, cy, bw, bh = arr[:, 0], arr[:, 1], arr[:, 2], arr[:, 3]
+        cls_scores = arr[:, 4:]
+        if cls_scores.shape[1] == 1:
+            best_conf = cls_scores[:, 0]
+            best_cls = np.zeros(arr.shape[0], dtype=np.int32)
+        else:
+            best_cls = np.argmax(cls_scores, axis=1)
+            best_conf = cls_scores[np.arange(arr.shape[0]), best_cls]
+
+        # Handle raw logits gracefully if outputs exceed [0, 1]
+        if best_conf.size > 0 and (float(np.max(best_conf)) > 1.0 or float(np.min(best_conf)) < 0.0):
+            best_conf = 1.0 / (1.0 + np.exp(-np.clip(best_conf, -30.0, 30.0)))
+
+        keep_mask = best_conf >= float(conf_thr)
+        if not np.any(keep_mask):
+            return []
+
+        sx = float(orig_w) / max(1.0, float(input_size))
+        sy = float(orig_h) / max(1.0, float(input_size))
+        # Detect normalized [0..1] vs pixel [0..input_size] box coordinates
+        max_coord = float(np.max(np.abs(arr[keep_mask, :4])))
+        if max_coord <= 1.5:
+            sx, sy = float(orig_w), float(orig_h)
+
+        cand_boxes: List[Tuple[float, float, float, float, float]] = []
+        cand_meta: List[Tuple[int, float]] = []
+        for idx in np.nonzero(keep_mask)[0]:
+            x1 = max(0.0, min((float(cx[idx]) - 0.5 * float(bw[idx])) * sx, float(orig_w - 1)))
+            y1 = max(0.0, min((float(cy[idx]) - 0.5 * float(bh[idx])) * sy, float(orig_h - 1)))
+            x2 = max(x1 + 1.0, min((float(cx[idx]) + 0.5 * float(bw[idx])) * sx, float(orig_w)))
+            y2 = max(y1 + 1.0, min((float(cy[idx]) + 0.5 * float(bh[idx])) * sy, float(orig_h)))
+            cand_boxes.append((x1, y1, x2, y2, float(best_conf[idx])))
+            cand_meta.append((int(best_cls[idx]), float(best_conf[idx])))
+
+        merged = mod_a.merge_tiled_boxes(cand_boxes, iou_thr=iou_thr)
+        detections: List[Dict[str, Any]] = []
+        for i, (x1, y1, x2, y2, score) in enumerate(merged):
+            detections.append(
+                {
+                    "panel_id": f"P{i + 1:03d}",
+                    "condition": None,
+                    "status": "Uncertain",
+                    "confidence": 0.0,
+                    "bounding_box": [int(x1), int(y1), int(x2), int(y2)],
+                    "model1_confidence": round(float(score), 4),
+                    "condition_detail": class_names.get(0) if class_names else None,
+                }
+            )
+        return detections
 
 
 class CallableBackend(InferenceBackend):

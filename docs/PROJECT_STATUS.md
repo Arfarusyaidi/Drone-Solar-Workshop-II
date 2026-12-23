@@ -164,3 +164,23 @@ Tracks phased execution of the Streamlit UI/UX Enhancement (Premium Industrial D
   4. `verify_tactical_hud.py`, `audit_ui.py`, `verify_e2e_enhanced.py` — **PASS** (`ALL_TACTICAL_HUD_VERIFICATIONS_PASSED`).
   5. Live headless Streamlit 1.68 + Agent API probe (`probe_live_server.py`) — **PASS** (`LIVE_SERVER_PROBE_PASSED`).
 - **Remaining tasks:** None.
+
+---
+
+## All-4-Module AI Reliability Upgrade, Depth-Anything-V2-Small & Out-of-Distribution Validation — COMPLETED
+- **Module A (YOLO26n Cascade + Real Dataset Validation & Calibration):**
+  - Added batched Stage-2 inference (`stage2_batch_size=16`), `min_crop_px=24` resolution gate + `crop_pad_ratio=0.12` context padding, optional 2×2 SAHI tiled Stage-1 (`slice_image_tiles`/`merge_tiled_boxes`), and post-hoc NLL temperature scaling (`calibration.json`).
+  - Replaced `RdkX5BpuBackend.infer()` stub with `decode_yolo_bpu_output()` tensor decoder + greedy NMS.
+  - Downloaded & validated against **`kwmk/solar_panel_dataset`** (149 valid 4K/5K UAV frames: `mAP@50=0.1883`, 2×2 SAHI recall `+15.55%` `0.2857 → 0.4412`) and **`SIL-IoT / SPDD-3K`** (300 `val` calibration → 300 unseen `test`: `P=0.6835`, `ECE: 0.5146 → 0.3133`, `NLL: 1.1855 → 0.7605`, **96.59%** binary fault precision, `T=4.0`). Raw downloaded images live under gitignored `module_a/validation_data/`.
+- **Module B (Pure-Stdlib GBDT Track Verifier):**
+  - Added `module_b/geo_verifier_model.py` + exported `module_b/models/track_verifier_model.json` (`PureJsonGBDT` inside AST-pure stdlib `module_b_edge.py`) with Hard Physics Safety Shield (`n_eff < 2` cannot reach `verified`).
+  - Holdout (`n=1,293`): `Acc=0.9760`, `F1=0.9831`, `ROC-AUC=0.9865`, `ECE=0.0121`, **98.09%** FP suppression, `9.22 µs/track`, parity error `6.00e-08`.
+- **Module C (`Depth-Anything-V2-Small` Live PyTorch + Safety-Shielded 3D Risk Model):**
+  - Integrated `module_c/models/depth_anything_v2_vits.pth` (99.2 MB, Apache-2.0) via a self-contained pure-PyTorch DINOv2 ViT-S/14 + DPTHead in `pipeline/monocular_depth_model.py` (`strict=True`, plus `export_to_onnx()`), AGL/sparse metric anchoring, and stereo-hole thin-pole fusion.
+  - Trained `module_c/avoidance_risk_model.py` → `module_c/models/avoidance_risk_model.json` (`PureJsonRiskGBDT` inside AST-pure stdlib `reactive_avoidance.py`) and fixed `_eval_orb_point()`/`_ray_clear()` heading evaluation bug along candidate rollout vectors.
+  - Holdout (`n=1,763`): `F1=0.9964`, `ROC-AUC=0.9987`; Closed-loop (5 unseen gauntlets): **0 collisions (100% safe)**, `5/5` goals, `12.43 µs/cand`.
+- **Module D (Plant ML Pipeline Hardening):**
+  - Persisted `StandardScaler → IsolationForest` Pipeline, added directional underperformance gating (`CLUSTER13` high output excluded from P1 drone dispatch), expanding-window CV & 90% CI on `RidgeRegression` (`R²=0.9345`), and `RandomForest` clf (`Acc=0.9911`, `F1=0.8676`).
+- **Unified System Health & Verification:**
+  - Updated `dashboard/services/health_service.py` to report live validated badges for all 4 modules and `Depth-V2 ViT-S ready (99.2 MB PyTorch)`.
+  - Verified passing: `tests/test_ai_reliability_suite.py` (`ALL_4_MODULE_AI_RELIABILITY_TESTS_PASSED`) and `tests/test_system_suite.py` (`ALL_MASTER_SUITE_TESTS_PASSED`).

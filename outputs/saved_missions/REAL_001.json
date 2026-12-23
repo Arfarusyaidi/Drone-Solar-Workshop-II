@@ -3,7 +3,7 @@
   "site_name": "UTeM Solar Farm (Recorded Flight Site)",
   "drone_id": "SCOUT_01",
   "status": "READY",
-  "saved_at": "2026-12-16 01:55:10",
+  "saved_at": "2026-12-23 16:48:13",
   "mission": {
     "mission_id": "REAL_001",
     "aoi": {
@@ -70,13 +70,14 @@
       "max_obs_per_track": 12,
       "max_telemetry_skew_s": 0.25,
       "min_detection_conf": 0.25
-    }
+    },
+    "mission_pattern": "lawnmower"
   },
   "constraints": {
     "schema_version": "1.0",
     "mission_id": "REAL_001",
     "generated_by": "module_b_edge",
-    "generated_at": 1797357310.4180388,
+    "generated_at": 1798015693.1664312,
     "coordinate_system": "WGS84 (EPSG:4326)",
     "conventions": {
       "heading": "degrees clockwise from true north",
@@ -588,11 +589,17 @@
     }
   ],
   "metrics": {
+    "mission_pattern": "lawnmower",
     "survey_area_m2": 12176.3,
     "estimated_route_distance_m": 2705.1,
     "waypoint_count": 52,
+    "hover_stop_count": 0,
+    "transit_duration_s": 1359.4,
+    "hover_dwell_total_s": 0.0,
     "estimated_duration_s": 1359.4,
     "estimated_image_count": 855,
+    "battery_usage_pct": 80.9,
+    "max_flight_time_min": 28.0,
     "expected_coverage_pct": 100.0,
     "altitude_agl_m": 12.0,
     "gsd_cm_px": 2.47,

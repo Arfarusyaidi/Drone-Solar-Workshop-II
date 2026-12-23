@@ -17,30 +17,38 @@ Drone-Solar-Workshop-II/
 ├── .vscode/settings.json                      # Portable VS Code Python extraPaths
 │
 ├── module_a/                                  # MODULE A — Object & Defect Detection (YOLO26n Cascade)
-│   ├── README.md                              # Module A documentation
-│   ├── module_a_pipeline.py                   # Inference engine, EXIF/DJI-XMP parser, CSV loader, Module B stream
+│   ├── README.md                              # Module A documentation & live validation metrics
+│   ├── module_a_pipeline.py                   # Inference engine, crop gate, SAHI tiling, calibration, Module B stream
+│   ├── evaluate_module_a.py                   # Audit, kwmk Stage-1 val, SPDD-3K Stage-2 alignment & NLL calibration
+│   ├── models/                                # calibration.json & module_a_metrics.json
 │   ├── solar_panel_model_best.pt              # Model 1 weights (single-class solar panel detector)
 │   ├── solar_defect_model_best.pt             # Model 2 weights (7-class condition classifier)
 │   ├── module_a_all_results.json              # Real batch inference output
 │   └── Solar_AI_Environment.ipynb             # Original notebook
 │
 ├── module_b/                                  # MODULE B — Geospatial Intelligence & Tracking (Stdlib-Only)
-│   ├── README.md                              # Module B conventions & packet contract
-│   ├── module_b_edge.py                       # Direct georeferencing, Kalman tracking, verification, RANSAC/DBSCAN grid
+│   ├── README.md                              # Module B conventions, GBDT verifier & packet contract
+│   ├── module_b_edge.py                       # Direct georeferencing, Kalman tracking, PureJsonGBDT + safety shield
+│   ├── geo_verifier_model.py                  # Offline scikit-learn trainer & pure-JSON tree exporter
+│   ├── models/                                # track_verifier_model.json & module_b_metrics.json
 │   └── examples/                              # Reference schemas & SyntheticFarm selftest outputs
 │
-├── module_c/                                  # MODULE C — Flight Telemetry, Survey Planning & Reactive Avoidance
-│   ├── README.md                              # Module C telemetry, planner & reactive avoidance docs
+├── module_c/                                  # MODULE C — Flight Telemetry, Survey Planning & 3D Avoidance AI
+│   ├── README.md                              # Module C telemetry, planner, Depth-V2 & risk model docs
 │   ├── module_c_view.py                       # [CORE] Module C telemetry, attitude & opt-in 3D sim replay view
 │   ├── mission_planner_adapter.py             # Boundary -> Module B constraints -> route, avoidance preview & QGC .plan
-│   ├── reactive_avoidance.py                  # Pure-stdlib reactive 3D LiDAR-orb contour avoidance planner
+│   ├── reactive_avoidance.py                  # Pure-stdlib 3D LiDAR-orb & safety-shielded PureJsonRiskGBDT planner
+│   ├── avoidance_risk_model.py                # Offline trainer over 3D gauntlets & closed-loop benchmark
+│   ├── models/                                # avoidance_risk_model.json, module_c_metrics.json & depth_anything_v2_vits.pth
 │   ├── sim_test.py                            # Pure-stdlib 3D mission avoidance simulator (uses module_b LocalFrame)
 │   ├── run_3d_sim.py                          # Standalone Matplotlib 3D reactive avoidance debugger
 │   └── data/
 │       └── 2_drone_telemetry_per_frame.csv    # Recorded drone flight telemetry stream
 │
 ├── module_d/                                  # MODULE D — Solar Plant & Inverter Analytics
-│   ├── README.md                              # Module D analytics & dataset documentation
+│   ├── README.md                              # Module D analytics, live ML & dataset documentation
+│   ├── plant_ml_engine.py                     # RandomForest clf, Ridge reg (90% CI) & directional IsolationForest Pipeline
+│   ├── models/                                # plant_ml_bundle.joblib & plant_ml_metrics.json
 │   ├── module_d_backup.py                     # [CORE] Module D solar plant & inverter analytics view
 │   └── data/                                  # All 8 plant/inverter CSV/XLSX/JSON datasets
 │
@@ -75,6 +83,9 @@ Drone-Solar-Workshop-II/
 ├── pipeline/                                  # END-TO-END ORCHESTRATION & EDGE RUNNERS
 │   ├── README.md                              # CLI usage for batch, live & Jetson runners
 │   ├── run_current_pipeline.py                # CLI & Python runner: Module A -> module_b -> outputs/
+│   ├── monocular_depth_model.py               # Depth-Anything-V2-Small PyTorch/ONNX adapter & metric anchoring
+│   ├── obstacle_perception_3d.py              # Universal 3D sensor obstacle adapters -> LocalObstacleMap3D
+│   ├── stop_and_scan_controller.py            # Dual-mode Stop-and-Scan controller + RDK X5 BPU decoder
 │   └── jetson_edge_runner.py                  # Headless onboard Jetson runner (TensorRT + MAVLink + CSI/USB camera)
 │
 ├── outputs/                                   # Active Pipeline Outputs (Module A -> Module B) & SQLite DB
@@ -96,8 +107,12 @@ Drone-Solar-Workshop-II/
 │   ├── MASTER_CHECKLIST_STATUS.md             # Master checklist status (Sections 1–17)
 │   └── diagrams/                              # *.drawio pipeline architecture diagrams
 │
-├── tests/                                     # Automated Regression, Backend, E2E & Failure Tests
-│   └── test_system_suite.py
+├── tests/                                     # Automated Reliability, Regression, Backend, E2E & Failure Tests
+│   ├── test_ai_reliability_suite.py           # Unified 4-module AI, AST purity, shield & Depth-V2 verification
+│   ├── test_module_d_live_ml.py               # Module D live ML engine verification
+│   ├── test_obstacle_avoidance_3d.py          # Module C 3D XYZ envelope & thin-pole gauntlet tests
+│   ├── test_stop_and_scan.py                  # Dual-mode Stop-and-Scan controller tests
+│   └── test_system_suite.py                   # Master regression, backend & 7-page AppTest E2E suite
 │
 └── archive/                                   # Superseded Legacy UI Scripts (Historical Reference Only)
     ├── README.md

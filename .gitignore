@@ -11,9 +11,10 @@ __pycache__/
 .ipynb_checkpoints/
 *.bkp
 
-# Heavy generated benchmark & downloaded web image datasets (~515 MB)
+# Heavy generated benchmark & downloaded web image datasets (~515 MB+)
 # Re-generate anytime via: python pipeline/large_dataset_benchmark.py
 outputs/datasets/
+module_a/validation_data/
 
 # Runtime logs, DB backups, WAL lock files, simulation exports, and generated PDF reports
 outputs/logs/

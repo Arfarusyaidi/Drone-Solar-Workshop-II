@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import heapq
+import json
 import math
 import sys
 import time
@@ -8,6 +9,68 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+
+
+DEFAULT_RISK_MODEL_PATH = Path(__file__).resolve().parent / "models" / "avoidance_risk_model.json"
+
+MANEUVER_FEATURE_NAMES: tuple[str, ...] = (
+    "speed_mps",
+    "min_aniso_mid",
+    "min_aniso_end",
+    "goal_progress_ratio",
+    "abs_yaw_off_rad",
+    "abs_pitch_off_rad",
+    "heading_change_rad",
+    "dz_from_nominal_m",
+    "near_top_unknown_pole",
+    "nearby_obstacle_count",
+)
+
+
+class PureJsonRiskGBDT:
+    """Zero-dependency pure-stdlib GBDT + Platt sigmoid evaluator for candidate 3D maneuver risk.
+    Always runs INSIDE the deterministic SafetyEnvelope3D + LocalObstacleMap3D safety shield."""
+
+    def __init__(self, payload: Mapping[str, Any]) -> None:
+        self.version = str(payload.get("schema_version", "1.0"))
+        self.feature_names = tuple(payload.get("feature_names", MANEUVER_FEATURE_NAMES))
+        self.init_score = float(payload["init_score"])
+        self.learning_rate = float(payload["learning_rate"])
+        self.platt_a = float(payload.get("platt_a", 1.0))
+        self.platt_b = float(payload.get("platt_b", 0.0))
+        self.trees = list(payload["trees"])
+
+    @classmethod
+    def from_file(cls, path: str | Path) -> "PureJsonRiskGBDT":
+        return cls(json.loads(Path(path).read_text(encoding="utf-8")))
+
+    def raw_score(self, features: Sequence[float]) -> float:
+        raw = self.init_score
+        for tree in self.trees:
+            feat = tree["feature"]
+            thr = tree["threshold"]
+            left = tree["left"]
+            right = tree["right"]
+            val = tree["value"]
+            idx = 0
+            while feat[idx] >= 0:
+                idx = left[idx] if features[feat[idx]] <= thr[idx] else right[idx]
+            raw += self.learning_rate * val[idx]
+        return raw
+
+    def predict_safe_prob(self, features: Sequence[float]) -> float:
+        z = max(-30.0, min(30.0, self.platt_a * self.raw_score(features) + self.platt_b))
+        return 1.0 / (1.0 + math.exp(-z))
+
+
+def load_avoidance_risk_model(path: str | Path | None = None) -> PureJsonRiskGBDT | None:
+    cand = Path(path) if path is not None else DEFAULT_RISK_MODEL_PATH
+    if not cand.is_file():
+        return None
+    try:
+        return PureJsonRiskGBDT.from_file(cand)
+    except Exception:
+        return None
 
 
 def _ensure_module_c_on_syspath() -> None:
@@ -787,6 +850,11 @@ class ReactiveGeoJsonPlanner:
     cruise_speed_mps: float = 3.0
     min_alt_m: float = 1.5
     tall_pole_vertical_penalty: float = 3.5
+    use_ml_risk_scorer: bool = True
+    ml_risk_weight: float = 1.8
+    ml_risk_model_path: str | None = None
+    _ml_risk_model: PureJsonRiskGBDT | None = field(default=None, init=False, repr=False)
+    _ml_risk_loaded: bool = field(default=False, init=False, repr=False)
 
     active_detour: DetourRecord | None = None
     detour_history: list[DetourRecord] = field(default_factory=list)
@@ -944,7 +1012,13 @@ class ReactiveGeoJsonPlanner:
         )
 
     def _eval_orb_point(
-        self, px: float, py: float, pz: float, keepout_r: float
+        self,
+        px: float,
+        py: float,
+        pz: float,
+        keepout_r: float,
+        *,
+        heading_xy: tuple[float, float] | None = None,
     ) -> tuple[list[str], float | None, float, tuple[float, float]]:
         touching: list[str] = []
         best_d = float("inf")
@@ -989,7 +1063,7 @@ class ReactiveGeoJsonPlanner:
         # Also evaluate class-agnostic 3D XYZ safety envelope against LocalObstacleMap3D (exact poles/points/boxes)
         if self.obstacle_map_3d is not None and len(self.obstacle_map_3d) > 0:
             env = self._active_envelope_3d(keepout_r)
-            hx, hy = self._last_heading_xy
+            hx, hy = heading_xy if heading_xy is not None else self._last_heading_xy
             if math.hypot(hx, hy) <= 1e-6:
                 hx, hy = 1.0, 0.0
             hits3, _, surf3, pen3, esc3, _ = self.obstacle_map_3d.evaluate_point(
@@ -1040,6 +1114,8 @@ class ReactiveGeoJsonPlanner:
     ) -> bool:
         ray_keepout = keepout_r + 0.10
         dist = math.dist(a, b)
+        seg_hx, seg_hy = b[0] - a[0], b[1] - a[1]
+        seg_h = (seg_hx, seg_hy) if math.hypot(seg_hx, seg_hy) > 1e-6 else None
         step = 0.25 if (self.obstacle_map_3d is not None and len(self.obstacle_map_3d) > 0) else 0.5
         steps = max(2, int(math.ceil(dist / step)))
         for i in range(1, steps + 1):
@@ -1047,7 +1123,7 @@ class ReactiveGeoJsonPlanner:
             px = a[0] + (b[0] - a[0]) * t
             py = a[1] + (b[1] - a[1]) * t
             pz = a[2] + (b[2] - a[2]) * t
-            hits, _, _, _ = self._eval_orb_point(px, py, pz, ray_keepout)
+            hits, _, _, _ = self._eval_orb_point(px, py, pz, ray_keepout, heading_xy=seg_h)
             if hits:
                 return False
         return True
@@ -1431,6 +1507,45 @@ class ReactiveGeoJsonPlanner:
                     overpass_z = max(overpass_z, obs.z_max + env.rz_down_m + self.overpass_margin_m)
         return overpass_z
 
+    def _get_ml_risk_model(self) -> PureJsonRiskGBDT | None:
+        if not self.use_ml_risk_scorer:
+            return None
+        if not self._ml_risk_loaded:
+            self._ml_risk_model = load_avoidance_risk_model(self.ml_risk_model_path)
+            self._ml_risk_loaded = True
+        return self._ml_risk_model
+
+    def extract_maneuver_features(
+        self,
+        *,
+        pos: tuple[float, float, float],
+        end_pt: tuple[float, float, float],
+        nominal_target: tuple[float, float, float],
+        look_d: float,
+        speed_mps: float,
+        yaw_off_deg: float,
+        pitch_off_deg: float,
+        ang_diff_rad: float,
+        min_aniso_mid: float,
+        min_aniso_end: float,
+        near_top_unknown: bool,
+        nearby_count: int,
+    ) -> list[float]:
+        """Extract the 10 local-body geometric/kinematic features for `PureJsonRiskGBDT`."""
+        goal_prog = (math.dist(pos, nominal_target) - math.dist(end_pt, nominal_target)) / max(look_d, 0.1)
+        return [
+            float(speed_mps),
+            float(min(4.0, min_aniso_mid)),
+            float(min(4.0, min_aniso_end)),
+            float(goal_prog),
+            abs(math.radians(float(yaw_off_deg))),
+            abs(math.radians(float(pitch_off_deg))),
+            float(ang_diff_rad),
+            abs(float(end_pt[2]) - float(nominal_target[2])),
+            1.0 if near_top_unknown else 0.0,
+            float(min(25, nearby_count)),
+        ]
+
     def plan_3d_rollout_step(
         self,
         pos: tuple[float, float, float],
@@ -1445,6 +1560,9 @@ class ReactiveGeoJsonPlanner:
         diagonal climb/descend primitives + emergency hover brake, enforcing a heavy vertical
         penalty (`tall_pole_vertical_penalty`) so tall thin poles trigger clean horizontal
         sidesteps rather than climbing endlessly.
+
+        Hard Safety Shield invariant: every candidate MUST pass altitude bounds and
+        `_ray_clear()` BEFORE the optional `PureJsonRiskGBDT` model scores it.
         """
         keepout_r = self.orb_radius_m + self.safety_margin_m
         env = self._active_envelope_3d(keepout_r)
@@ -1455,6 +1573,15 @@ class ReactiveGeoJsonPlanner:
         prev_hx, prev_hy = self._last_heading_xy
         has_prev_h = math.hypot(prev_hx, prev_hy) > 1e-6
         prev_ang = math.atan2(prev_hy, prev_hx) if has_prev_h else base_ang
+
+        ml_risk = self._get_ml_risk_model()
+        nearby_obs = (
+            self.obstacle_map_3d.query_nearby(pos, look_d + 2.0)
+            if (self.obstacle_map_3d is not None and len(self.obstacle_map_3d) > 0)
+            else []
+        )
+        nearby_count = len(nearby_obs)
+        near_top_unknown = any(bool(o.top_unknown) for o in nearby_obs)
 
         # Candidate directions: (yaw_offset_deg, pitch_offset_deg, label)
         candidates: list[tuple[float, float, str]] = [
@@ -1494,7 +1621,7 @@ class ReactiveGeoJsonPlanner:
                 pos[1] + dy_u * look_d,
                 pos[2] + dz_u * look_d,
             )
-            # Enforce altitude floor & ceiling
+            # Hard Safety Shield: altitude floor/ceiling + deterministic 3D ray clearance
             if end_pt[2] < self.min_alt_m or end_pt[2] > self.max_overpass_alt_m:
                 continue
 
@@ -1503,18 +1630,28 @@ class ReactiveGeoJsonPlanner:
 
             # Soft-field clearance cost along the rollout
             soft_cost = 0.0
+            min_a_mid = 4.0
+            min_a_end = 4.0
             if self.obstacle_map_3d is not None and len(self.obstacle_map_3d) > 0:
                 mid_pt = (
                     0.5 * (pos[0] + end_pt[0]),
                     0.5 * (pos[1] + end_pt[1]),
                     0.5 * (pos[2] + end_pt[2]),
                 )
-                for sample_pt in (mid_pt, end_pt):
-                    _, min_a, _, _, _, _ = self.obstacle_map_3d.evaluate_point(
-                        sample_pt, env, heading_xy=(dx_u, dy_u), speed_mps=spd
-                    )
-                    if min_a is not None and min_a < env.soft_factor:
-                        soft_cost += (env.soft_factor - min_a) ** 2 * 4.0
+                _, a_mid, _, _, _, _ = self.obstacle_map_3d.evaluate_point(
+                    mid_pt, env, heading_xy=(dx_u, dy_u), speed_mps=spd
+                )
+                _, a_end, _, _, _, _ = self.obstacle_map_3d.evaluate_point(
+                    end_pt, env, heading_xy=(dx_u, dy_u), speed_mps=spd
+                )
+                if a_mid is not None:
+                    min_a_mid = float(a_mid)
+                    if a_mid < env.soft_factor:
+                        soft_cost += (env.soft_factor - a_mid) ** 2 * 4.0
+                if a_end is not None:
+                    min_a_end = float(a_end)
+                    if a_end < env.soft_factor:
+                        soft_cost += (env.soft_factor - a_end) ** 2 * 4.0
 
             goal_dist = math.dist(end_pt, nominal_target)
             dz_pen = abs(end_pt[2] - nominal_target[2]) * float(self.tall_pole_vertical_penalty)
@@ -1523,7 +1660,26 @@ class ReactiveGeoJsonPlanner:
             hyst_pen = 0.65 * ang_diff if has_prev_h else 0.0
             side_pen = 0.25 if (yaw_off_deg * self.side_preference < 0.0) else 0.0
 
-            score = goal_dist + soft_cost + dz_pen + hyst_pen + side_pen
+            ml_pen = 0.0
+            if ml_risk is not None and self.ml_risk_weight > 0.0:
+                feats = self.extract_maneuver_features(
+                    pos=pos,
+                    end_pt=end_pt,
+                    nominal_target=nominal_target,
+                    look_d=look_d,
+                    speed_mps=spd,
+                    yaw_off_deg=yaw_off_deg,
+                    pitch_off_deg=pitch_off_deg,
+                    ang_diff_rad=ang_diff if has_prev_h else 0.0,
+                    min_aniso_mid=min_a_mid,
+                    min_aniso_end=min_a_end,
+                    near_top_unknown=near_top_unknown,
+                    nearby_count=nearby_count,
+                )
+                safe_p = ml_risk.predict_safe_prob(feats)
+                ml_pen = float(self.ml_risk_weight) * (1.0 - safe_p)
+
+            score = goal_dist + soft_cost + dz_pen + hyst_pen + side_pen + ml_pen
             if score < best_score:
                 best_score = score
                 best_next = self._move_toward(pos, end_pt, step_m)
