@@ -930,6 +930,33 @@ def test_review_i5_promote_load_error_snapshot_isolation_and_pre_absent_rollback
         assert not prod_c.exists(), "Rollback failed to remove newly created pre-absent calibration file!"
 
 
+def test_mendeley_api_url_uses_folder_id_root_and_handles_error_payload() -> None:
+    import prepare_spdd3k_dataset as prep
+
+    urls = prep.mendeley_api_candidates("8x7wjsr94v", version=1)
+    assert any("folder_id=root" in u and "version=1" in u for u in urls), urls
+    assert any(u.endswith("/datasets/8x7wjsr94v") for u in urls), urls
+
+    # Extract download URL from real Mendeley dataset response shape
+    sample_resp = {
+        "id": "8x7wjsr94v",
+        "files": [
+            {
+                "filename": "datasets.zip",
+                "content_details": {
+                    "size": 1196008019,
+                    "download_url": "https://data.mendeley.com/public-files/datasets/8x7wjsr94v/files/abc/file_downloaded",
+                },
+            }
+        ],
+    }
+    entry = prep.parse_mendeley_zip_entry(sample_resp, default_name="fallback.zip")
+    assert entry is not None and entry[0] == "datasets.zip" and "file_downloaded" in entry[1]
+
+    # Error payload like {"error": 400} must return None cleanly (so fallback URL is tried)
+    assert prep.parse_mendeley_zip_entry({"error": 400}, default_name="fallback.zip") is None
+
+
 def run_all() -> int:
     tests = [
         test_remap_spdd3k_boxes_to_7cls,
@@ -957,6 +984,7 @@ def run_all() -> int:
         test_review_i2_resume_finished_checkpoint_and_p1_last_start_phase2,
         test_review_i3_run_experiment_archive_and_stage2_export,
         test_review_i5_promote_load_error_snapshot_isolation_and_pre_absent_rollback,
+        test_mendeley_api_url_uses_folder_id_root_and_handles_error_payload,
     ]
     for idx, fn in enumerate(tests, 1):
         print(f"[{idx}/{len(tests)}] {fn.__name__}...")

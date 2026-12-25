@@ -1,6 +1,6 @@
 {
-  "evaluated_at": "2026-12-25 13:13:10",
-  "duration_s": 150.11,
+  "evaluated_at": "2026-12-25 16:55:28",
+  "duration_s": 91.35,
   "checkpoints": {
     "stage1_panel": {
       "exists": true,
@@ -15,7 +15,7 @@
     "stage2_defect": {
       "exists": true,
       "file": "solar_defect_model_best.pt",
-      "size_mb": 5.46,
+      "size_mb": 5.43,
       "names": {
         "0": "Bird Drop",
         "1": "Defective",
@@ -193,167 +193,167 @@
       "data_yaml": "C:\\Users\\ASUS\\Documents\\AI sem 5\\WORKSHOP II\\WORKSHOP-II-main\\WORKSHOP-II-main\\module_a\\validation_data\\spdd3k_7cls\\data.yaml",
       "split": "test",
       "imgsz": 640,
-      "map50": 0.2239,
-      "map50_95": 0.1991,
-      "precision": 0.6923,
-      "recall": 0.2391,
+      "map50": 0.8956,
+      "map50_95": 0.7597,
+      "precision": 0.9153,
+      "recall": 0.8599,
       "operational_calibration_and_holdout": {
         "dataset": "SIL-IoT / SPDD-3K (Mendeley 10.17632/8x7wjsr94v.1 + Zenodo 10.5281/zenodo.21280336)",
         "stage2_imgsz": 640,
         "temperature_fit_on_val": {
-          "temperature": 12.0,
-          "nll_before": 1.1742,
-          "nll_after": 0.709,
-          "ece_before": 0.509,
-          "ece_after": 0.2431
+          "temperature": 0.5,
+          "nll_before": 0.1697,
+          "nll_after": 0.0978,
+          "ece_before": 0.1272,
+          "ece_after": 0.0435
         },
         "tuned_class_thresholds": {
-          "Normal": 0.5,
+          "Normal": 0.35,
           "Dirty or soiled": 0.35,
-          "Damaged": 0.55
+          "Damaged": 0.35
         },
         "selected_mode_on_val": "threshold_ratio",
         "val_metrics": {
           "selection_mode": "threshold_ratio",
           "total_panel_units": 329,
-          "detected_units": 329,
+          "detected_units": 328,
           "gt_condition_counts": {
             "Dirty or soiled": 220,
             "Normal": 53,
             "Damaged": 56
           },
           "predicted_condition_counts": {
-            "Uncertain": 52,
-            "Dirty or soiled": 120,
-            "Normal": 140,
-            "Damaged": 17
+            "Dirty or soiled": 218,
+            "Normal": 52,
+            "Uncertain": 7,
+            "Damaged": 52
           },
           "per_class_metrics": {
             "Normal": {
               "gt": 53,
-              "pred": 140,
-              "tp": 40,
-              "precision": 0.2857,
-              "recall": 0.7547,
-              "f1": 0.4145
+              "pred": 52,
+              "tp": 51,
+              "precision": 0.9808,
+              "recall": 0.9623,
+              "f1": 0.9714
             },
             "Dirty or soiled": {
               "gt": 220,
-              "pred": 120,
-              "tp": 93,
-              "precision": 0.775,
-              "recall": 0.4227,
-              "f1": 0.5471
+              "pred": 218,
+              "tp": 218,
+              "precision": 1.0,
+              "recall": 0.9909,
+              "f1": 0.9954
             },
             "Damaged": {
               "gt": 56,
-              "pred": 17,
-              "tp": 17,
-              "precision": 1.0,
-              "recall": 0.3036,
-              "f1": 0.4658
+              "pred": 52,
+              "tp": 51,
+              "precision": 0.9808,
+              "recall": 0.9107,
+              "f1": 0.9444
             }
           },
           "confusion_matrix": {
             "Normal": {
-              "Normal": 40,
-              "Dirty or soiled": 7,
-              "Damaged": 0,
-              "Uncertain": 6
+              "Normal": 51,
+              "Dirty or soiled": 0,
+              "Damaged": 1,
+              "Uncertain": 1
             },
             "Dirty or soiled": {
-              "Normal": 98,
-              "Dirty or soiled": 93,
+              "Normal": 1,
+              "Dirty or soiled": 218,
               "Damaged": 0,
-              "Uncertain": 29
+              "Uncertain": 1
             },
             "Damaged": {
-              "Normal": 2,
-              "Dirty or soiled": 20,
-              "Damaged": 17,
-              "Uncertain": 17
+              "Normal": 0,
+              "Dirty or soiled": 0,
+              "Damaged": 51,
+              "Uncertain": 5
             }
           },
-          "selective_classified_coverage": 0.8419,
-          "selective_3class_accuracy": 0.5415,
-          "binary_fault_precision": 0.9489,
-          "binary_fault_recall": 0.471,
-          "binary_fault_f1": 0.6295,
-          "ece_before": 0.509,
-          "ece_after": 0.2431,
-          "nll_before": 1.1742,
-          "nll_after": 0.709
+          "selective_classified_coverage": 0.9787,
+          "selective_3class_accuracy": 0.9938,
+          "binary_fault_precision": 0.9963,
+          "binary_fault_recall": 0.9746,
+          "binary_fault_f1": 0.9853,
+          "ece_before": 0.1272,
+          "ece_after": 0.0435,
+          "nll_before": 0.1697,
+          "nll_after": 0.0978
         },
         "val_metrics_top_conf_baseline": {
           "selection_mode": "top_conf",
           "total_panel_units": 329,
-          "detected_units": 329,
+          "detected_units": 328,
           "gt_condition_counts": {
             "Dirty or soiled": 220,
             "Normal": 53,
             "Damaged": 56
           },
           "predicted_condition_counts": {
-            "Uncertain": 120,
-            "Normal": 179,
-            "Damaged": 25,
-            "Dirty or soiled": 5
+            "Dirty or soiled": 218,
+            "Normal": 52,
+            "Uncertain": 7,
+            "Damaged": 52
           },
           "per_class_metrics": {
             "Normal": {
               "gt": 53,
-              "pred": 179,
-              "tp": 45,
-              "precision": 0.2514,
-              "recall": 0.8491,
-              "f1": 0.3879
+              "pred": 52,
+              "tp": 51,
+              "precision": 0.9808,
+              "recall": 0.9623,
+              "f1": 0.9714
             },
             "Dirty or soiled": {
               "gt": 220,
-              "pred": 5,
-              "tp": 1,
-              "precision": 0.2,
-              "recall": 0.0045,
-              "f1": 0.0089
+              "pred": 218,
+              "tp": 218,
+              "precision": 1.0,
+              "recall": 0.9909,
+              "f1": 0.9954
             },
             "Damaged": {
               "gt": 56,
-              "pred": 25,
-              "tp": 21,
-              "precision": 0.84,
-              "recall": 0.375,
-              "f1": 0.5185
+              "pred": 52,
+              "tp": 51,
+              "precision": 0.9808,
+              "recall": 0.9107,
+              "f1": 0.9444
             }
           },
           "confusion_matrix": {
             "Normal": {
-              "Normal": 45,
+              "Normal": 51,
               "Dirty or soiled": 0,
-              "Damaged": 0,
-              "Uncertain": 8
+              "Damaged": 1,
+              "Uncertain": 1
             },
             "Dirty or soiled": {
-              "Normal": 131,
-              "Dirty or soiled": 1,
-              "Damaged": 4,
-              "Uncertain": 84
+              "Normal": 1,
+              "Dirty or soiled": 218,
+              "Damaged": 0,
+              "Uncertain": 1
             },
             "Damaged": {
-              "Normal": 3,
-              "Dirty or soiled": 4,
-              "Damaged": 21,
-              "Uncertain": 28
+              "Normal": 0,
+              "Dirty or soiled": 0,
+              "Damaged": 51,
+              "Uncertain": 5
             }
           },
-          "selective_classified_coverage": 0.6353,
-          "selective_3class_accuracy": 0.3206,
-          "binary_fault_precision": 1.0,
-          "binary_fault_recall": 0.1087,
-          "binary_fault_f1": 0.1961,
-          "ece_before": 0.509,
-          "ece_after": 0.2431,
-          "nll_before": 1.1742,
-          "nll_after": 0.709
+          "selective_classified_coverage": 0.9787,
+          "selective_3class_accuracy": 0.9938,
+          "binary_fault_precision": 0.9963,
+          "binary_fault_recall": 0.9746,
+          "binary_fault_f1": 0.9853,
+          "ece_before": 0.1272,
+          "ece_after": 0.0435,
+          "nll_before": 0.1697,
+          "nll_after": 0.0978
         },
         "test_holdout_metrics": {
           "selection_mode": "threshold_ratio",
@@ -365,66 +365,66 @@
             "Damaged": 61
           },
           "predicted_condition_counts": {
-            "Dirty or soiled": 96,
-            "Normal": 140,
-            "Uncertain": 54,
-            "Damaged": 18
+            "Dirty or soiled": 205,
+            "Normal": 39,
+            "Uncertain": 4,
+            "Damaged": 60
           },
           "per_class_metrics": {
             "Normal": {
               "gt": 40,
-              "pred": 140,
-              "tp": 32,
-              "precision": 0.2286,
-              "recall": 0.8,
-              "f1": 0.3556
+              "pred": 39,
+              "tp": 38,
+              "precision": 0.9744,
+              "recall": 0.95,
+              "f1": 0.962
             },
             "Dirty or soiled": {
               "gt": 207,
-              "pred": 96,
-              "tp": 73,
-              "precision": 0.7604,
-              "recall": 0.3527,
-              "f1": 0.4818
+              "pred": 205,
+              "tp": 205,
+              "precision": 1.0,
+              "recall": 0.9903,
+              "f1": 0.9951
             },
             "Damaged": {
               "gt": 61,
-              "pred": 18,
-              "tp": 17,
-              "precision": 0.9444,
-              "recall": 0.2787,
-              "f1": 0.4304
+              "pred": 60,
+              "tp": 59,
+              "precision": 0.9833,
+              "recall": 0.9672,
+              "f1": 0.9752
             }
           },
           "confusion_matrix": {
             "Normal": {
-              "Normal": 32,
-              "Dirty or soiled": 6,
+              "Normal": 38,
+              "Dirty or soiled": 0,
               "Damaged": 1,
               "Uncertain": 1
             },
             "Dirty or soiled": {
-              "Normal": 102,
-              "Dirty or soiled": 73,
+              "Normal": 1,
+              "Dirty or soiled": 205,
               "Damaged": 0,
-              "Uncertain": 32
+              "Uncertain": 1
             },
             "Damaged": {
-              "Normal": 6,
-              "Dirty or soiled": 17,
-              "Damaged": 17,
-              "Uncertain": 21
+              "Normal": 0,
+              "Dirty or soiled": 0,
+              "Damaged": 59,
+              "Uncertain": 2
             }
           },
-          "selective_classified_coverage": 0.8247,
-          "selective_3class_accuracy": 0.4803,
-          "binary_fault_precision": 0.9386,
-          "binary_fault_recall": 0.3993,
-          "binary_fault_f1": 0.5602,
-          "ece_before": 0.4897,
-          "ece_after": 0.2263,
-          "nll_before": 1.1494,
-          "nll_after": 0.7069
+          "selective_classified_coverage": 0.987,
+          "selective_3class_accuracy": 0.9934,
+          "binary_fault_precision": 0.9962,
+          "binary_fault_recall": 0.9851,
+          "binary_fault_f1": 0.9906,
+          "ece_before": 0.1189,
+          "ece_after": 0.0342,
+          "nll_before": 0.1632,
+          "nll_after": 0.0981
         },
         "test_holdout_top_conf_baseline": {
           "selection_mode": "top_conf",
@@ -436,66 +436,66 @@
             "Damaged": 61
           },
           "predicted_condition_counts": {
-            "Uncertain": 113,
-            "Normal": 164,
-            "Damaged": 27,
-            "Dirty or soiled": 4
+            "Dirty or soiled": 205,
+            "Normal": 39,
+            "Uncertain": 4,
+            "Damaged": 60
           },
           "per_class_metrics": {
             "Normal": {
               "gt": 40,
-              "pred": 164,
-              "tp": 37,
-              "precision": 0.2256,
-              "recall": 0.925,
-              "f1": 0.3627
+              "pred": 39,
+              "tp": 38,
+              "precision": 0.9744,
+              "recall": 0.95,
+              "f1": 0.962
             },
             "Dirty or soiled": {
               "gt": 207,
-              "pred": 4,
-              "tp": 3,
-              "precision": 0.75,
-              "recall": 0.0145,
-              "f1": 0.0284
+              "pred": 205,
+              "tp": 205,
+              "precision": 1.0,
+              "recall": 0.9903,
+              "f1": 0.9951
             },
             "Damaged": {
               "gt": 61,
-              "pred": 27,
-              "tp": 23,
-              "precision": 0.8519,
-              "recall": 0.377,
-              "f1": 0.5227
+              "pred": 60,
+              "tp": 59,
+              "precision": 0.9833,
+              "recall": 0.9672,
+              "f1": 0.9752
             }
           },
           "confusion_matrix": {
             "Normal": {
-              "Normal": 37,
+              "Normal": 38,
               "Dirty or soiled": 0,
               "Damaged": 1,
-              "Uncertain": 2
+              "Uncertain": 1
             },
             "Dirty or soiled": {
-              "Normal": 121,
-              "Dirty or soiled": 3,
-              "Damaged": 3,
-              "Uncertain": 80
+              "Normal": 1,
+              "Dirty or soiled": 205,
+              "Damaged": 0,
+              "Uncertain": 1
             },
             "Damaged": {
-              "Normal": 6,
-              "Dirty or soiled": 1,
-              "Damaged": 23,
-              "Uncertain": 31
+              "Normal": 0,
+              "Dirty or soiled": 0,
+              "Damaged": 59,
+              "Uncertain": 2
             }
           },
-          "selective_classified_coverage": 0.6331,
-          "selective_3class_accuracy": 0.3231,
-          "binary_fault_precision": 0.9677,
-          "binary_fault_recall": 0.1119,
-          "binary_fault_f1": 0.2007,
-          "ece_before": 0.4897,
-          "ece_after": 0.2263,
-          "nll_before": 1.1494,
-          "nll_after": 0.7069
+          "selective_classified_coverage": 0.987,
+          "selective_3class_accuracy": 0.9934,
+          "binary_fault_precision": 0.9962,
+          "binary_fault_recall": 0.9851,
+          "binary_fault_f1": 0.9906,
+          "ece_before": 0.1189,
+          "ece_after": 0.0342,
+          "nll_before": 0.1632,
+          "nll_after": 0.0981
         }
       }
     }
@@ -504,19 +504,19 @@
     "schema_version": "1.0",
     "source": "spdd3k_val_calibrated",
     "validation_dataset": "SIL-IoT / SPDD-3K (val=300, test=300)",
-    "temperature": 12.0,
+    "temperature": 0.5,
     "selection_mode": "threshold_ratio",
-    "val_ece_before": 0.509,
-    "val_ece_after": 0.2431,
-    "test_ece_before": 0.4897,
-    "test_ece_after": 0.2263,
+    "val_ece_before": 0.1272,
+    "val_ece_after": 0.0435,
+    "test_ece_before": 0.1189,
+    "test_ece_after": 0.0342,
     "min_crop_px": 24,
     "crop_pad_ratio": 0.12,
     "stage2_imgsz": 640,
     "class_thresholds": {
-      "Normal": 0.5,
+      "Normal": 0.35,
       "Dirty or soiled": 0.35,
-      "Damaged": 0.55
+      "Damaged": 0.35
     },
     "recommended_sahi": {
       "method": "wbf",

@@ -278,6 +278,50 @@ def extract_mendeley_archive(source_zip: Path, raw_dir: Path, *, force: bool = F
     return result_dir
 
 
+def mendeley_api_candidates(dataset_id: str, *, version: int = 1) -> List[str]:
+    """Return ordered Mendeley Data public API endpoints (`folder_id=root` + dataset metadata fallback)."""
+    return [
+        f"https://data.mendeley.com/public-api/datasets/{dataset_id}/files?folder_id=root&version={version}",
+        f"https://data.mendeley.com/public-api/datasets/{dataset_id}",
+    ]
+
+
+def parse_mendeley_zip_entry(payload: Any, *, default_name: str = "datasets.zip") -> Optional[Tuple[str, str, Optional[int]]]:
+    """
+    Extract `(filename, download_url, size_bytes)` from a Mendeley public API JSON payload.
+    Handles list responses, `{"files": [...]}` metadata dicts, and single-file dicts.
+    Returns `None` for error payloads such as `{"error": 400}`.
+    """
+    if isinstance(payload, dict) and "error" in payload:
+        return None
+    if isinstance(payload, list):
+        files = payload
+    elif isinstance(payload, dict):
+        if isinstance(payload.get("files"), list):
+            files = payload["files"]
+        elif payload.get("content_details") or payload.get("download_url"):
+            files = [payload]
+        else:
+            files = []
+    else:
+        return None
+
+    zip_entry: Optional[Tuple[str, str, Optional[int]]] = None
+    for entry in files:
+        if not isinstance(entry, dict):
+            continue
+        fname = str(entry.get("filename") or entry.get("name") or default_name)
+        cd = entry.get("content_details") or {}
+        dl_url = cd.get("download_url") or entry.get("download_url")
+        size_val = cd.get("size") or entry.get("size")
+        size_bytes = int(size_val) if isinstance(size_val, (int, float)) and size_val > 0 else None
+        if dl_url and (fname.lower().endswith(".zip") or zip_entry is None):
+            zip_entry = (fname, str(dl_url), size_bytes)
+            if fname.lower().endswith(".zip"):
+                break
+    return zip_entry
+
+
 def download_mendeley_spdd3k(
     cache_dir: Path,
     *,
@@ -293,43 +337,57 @@ def download_mendeley_spdd3k(
     cache_dir.mkdir(parents=True, exist_ok=True)
     cached_zip = cache_dir / f"mendeley_{dataset_id}_v{version}.zip"
     if cached_zip.is_file() and cached_zip.stat().st_size > 1_000_000 and zipfile.is_zipfile(cached_zip):
+        print(f"[prepare_spdd3k] Reusing cached archive: {cached_zip}", flush=True)
         return cached_zip
 
-    api_url = f"https://data.mendeley.com/public-api/datasets/{dataset_id}/files?version={version}"
-    req = urllib.request.Request(api_url, headers={"User-Agent": "SolarScoutAI/1.0"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-    except Exception as exc:
-        raise RuntimeError(
-            f"Failed to query Mendeley API ({api_url}): {exc}. "
-            "Download DOI 10.17632/8x7wjsr94v.1 manually into Drive and pass --source-zip."
-        ) from exc
-
-    files = payload if isinstance(payload, list) else payload.get("files", [])
-    zip_entry = None
-    for entry in files:
-        fname = str(entry.get("filename", "")).lower()
-        cd = entry.get("content_details") or {}
-        dl_url = cd.get("download_url") or entry.get("download_url")
-        if dl_url and (fname.endswith(".zip") or zip_entry is None):
-            zip_entry = (entry.get("filename", cached_zip.name), dl_url)
-            if fname.endswith(".zip"):
+    zip_entry: Optional[Tuple[str, str, Optional[int]]] = None
+    errors: List[str] = []
+    for api_url in mendeley_api_candidates(dataset_id, version=version):
+        req = urllib.request.Request(
+            api_url,
+            headers={"User-Agent": "SolarScoutAI/1.0", "Accept": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            zip_entry = parse_mendeley_zip_entry(payload, default_name=cached_zip.name)
+            if zip_entry is not None:
                 break
+            errors.append(f"{api_url} -> unexpected payload keys={list(payload.keys()) if isinstance(payload, dict) else type(payload).__name__}")
+        except Exception as exc:
+            errors.append(f"{api_url} -> {exc}")
 
     if zip_entry is None:
         raise RuntimeError(
-            f"No downloadable archive found in Mendeley API response for {dataset_id} v{version}. "
-            "Pass --source-zip with a manually uploaded archive."
+            f"No downloadable archive found in Mendeley API response for {dataset_id} v{version} "
+            f"(tried: {'; '.join(errors)}). Pass --source-zip with a manually uploaded archive."
         )
 
-    _, dl_url = zip_entry
+    fname, dl_url, expected_size = zip_entry
+    size_label = f"{expected_size / (1024 * 1024):.1f} MB" if expected_size else "unknown size"
+    print(f"[prepare_spdd3k] Downloading {fname} ({size_label}) -> {cached_zip}", flush=True)
+
     tmp_zip = cached_zip.with_suffix(".zip.part")
     dl_req = urllib.request.Request(dl_url, headers={"User-Agent": "SolarScoutAI/1.0"})
     try:
+        downloaded = 0
+        next_report = 100 * 1024 * 1024
         with urllib.request.urlopen(dl_req, timeout=timeout_s) as resp, open(tmp_zip, "wb") as out_f:
-            shutil.copyfileobj(resp, out_f, length=1024 * 1024)
+            while True:
+                chunk = resp.read(1024 * 1024)
+                if not chunk:
+                    break
+                out_f.write(chunk)
+                downloaded += len(chunk)
+                if downloaded >= next_report:
+                    if expected_size:
+                        pct = min(100.0, downloaded * 100.0 / expected_size)
+                        print(f"[prepare_spdd3k]   {downloaded / (1024 * 1024):.1f} / {expected_size / (1024 * 1024):.1f} MB ({pct:.1f}%)", flush=True)
+                    else:
+                        print(f"[prepare_spdd3k]   {downloaded / (1024 * 1024):.1f} MB downloaded", flush=True)
+                    next_report += 100 * 1024 * 1024
         tmp_zip.replace(cached_zip)
+        print(f"[prepare_spdd3k] Download complete: {cached_zip} ({downloaded / (1024 * 1024):.1f} MB)", flush=True)
     except Exception as exc:
         if tmp_zip.exists():
             tmp_zip.unlink(missing_ok=True)
