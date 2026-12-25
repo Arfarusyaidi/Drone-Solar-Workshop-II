@@ -1,0 +1,1 @@
+print("Solar Scout Colab connection test: OK")

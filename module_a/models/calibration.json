@@ -2,18 +2,24 @@
   "schema_version": "1.0",
   "source": "spdd3k_val_calibrated",
   "validation_dataset": "SIL-IoT / SPDD-3K (val=300, test=300)",
-  "temperature": 4.0,
-  "val_ece_before": 0.5215,
-  "val_ece_after": 0.3188,
-  "test_ece_before": 0.5146,
-  "test_ece_after": 0.3133,
+  "temperature": 12.0,
+  "selection_mode": "threshold_ratio",
+  "val_ece_before": 0.509,
+  "val_ece_after": 0.2431,
+  "test_ece_before": 0.4897,
+  "test_ece_after": 0.2263,
   "min_crop_px": 24,
   "crop_pad_ratio": 0.12,
   "stage2_imgsz": 640,
   "class_thresholds": {
-    "Normal": 0.6,
+    "Normal": 0.5,
     "Dirty or soiled": 0.35,
-    "Damaged": 0.6
+    "Damaged": 0.55
   },
-  "note": "Fitted via post-hoc NLL temperature scaling on SPDD-3K val (300 RGB frames) and verified out-of-sample on SPDD-3K test (300 unseen RGB frames)."
+  "recommended_sahi": {
+    "method": "wbf",
+    "tile_conf": 0.55,
+    "ios_thr": 0.0
+  },
+  "note": "Fitted via post-hoc NLL temperature scaling + val-selected threshold-ratio decision rule on SPDD-3K val (300 RGB frames) and verified out-of-sample on SPDD-3K test (300 unseen RGB frames)."
 }

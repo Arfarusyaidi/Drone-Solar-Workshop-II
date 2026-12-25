@@ -1,6 +1,6 @@
 {
-  "evaluated_at": "2026-12-23 16:46:52",
-  "duration_s": 172.19,
+  "evaluated_at": "2026-12-25 13:13:10",
+  "duration_s": 150.11,
   "checkpoints": {
     "stage1_panel": {
       "exists": true,
@@ -88,12 +88,12 @@
         "evaluated_4k_uav_frames": 60,
         "ground_truth_panels": 238,
         "single_pass_640": {
-          "precision_iou50": 0.2132,
-          "recall_iou50": 0.2857,
-          "f1_iou50": 0.2442,
-          "tp": 68,
-          "fp": 251,
-          "fn": 170
+          "precision_iou50": 0.2397,
+          "recall_iou50": 0.2941,
+          "f1_iou50": 0.2642,
+          "tp": 70,
+          "fp": 222,
+          "fn": 168
         },
         "sahi_2x2_tiled_640": {
           "precision_iou50": 0.1204,
@@ -103,8 +103,89 @@
           "fp": 767,
           "fn": 133
         },
-        "recall_delta": 0.1555,
-        "f1_delta": -0.055
+        "sahi_2x2_best_tuned": {
+          "method": "wbf",
+          "tile_conf": 0.55,
+          "ios_thr": 0.0,
+          "precision_iou50": 0.2039,
+          "recall_iou50": 0.3992,
+          "f1_iou50": 0.2699,
+          "tp": 95,
+          "fp": 371,
+          "fn": 143,
+          "f1_delta_vs_single": 0.0057,
+          "fp_reduction_vs_base_sahi": 396
+        },
+        "sahi_sweep_top5": [
+          {
+            "method": "wbf",
+            "tile_conf": 0.55,
+            "ios_thr": 0.0,
+            "precision_iou50": 0.2039,
+            "recall_iou50": 0.3992,
+            "f1_iou50": 0.2699,
+            "tp": 95,
+            "fp": 371,
+            "fn": 143,
+            "f1_delta_vs_single": 0.0057,
+            "fp_reduction_vs_base_sahi": 396
+          },
+          {
+            "method": "nms",
+            "tile_conf": 0.55,
+            "ios_thr": 0.0,
+            "precision_iou50": 0.2017,
+            "recall_iou50": 0.395,
+            "f1_iou50": 0.267,
+            "tp": 94,
+            "fp": 372,
+            "fn": 144,
+            "f1_delta_vs_single": 0.0028,
+            "fp_reduction_vs_base_sahi": 395
+          },
+          {
+            "method": "nms",
+            "tile_conf": 0.55,
+            "ios_thr": 0.65,
+            "precision_iou50": 0.2097,
+            "recall_iou50": 0.3445,
+            "f1_iou50": 0.2607,
+            "tp": 82,
+            "fp": 309,
+            "fn": 156,
+            "f1_delta_vs_single": -0.0035,
+            "fp_reduction_vs_base_sahi": 458
+          },
+          {
+            "method": "wbf",
+            "tile_conf": 0.45,
+            "ios_thr": 0.0,
+            "precision_iou50": 0.1777,
+            "recall_iou50": 0.4286,
+            "f1_iou50": 0.2512,
+            "tp": 102,
+            "fp": 472,
+            "fn": 136,
+            "f1_delta_vs_single": -0.013,
+            "fp_reduction_vs_base_sahi": 295
+          },
+          {
+            "method": "nms",
+            "tile_conf": 0.45,
+            "ios_thr": 0.0,
+            "precision_iou50": 0.176,
+            "recall_iou50": 0.4244,
+            "f1_iou50": 0.2488,
+            "tp": 101,
+            "fp": 473,
+            "fn": 137,
+            "f1_delta_vs_single": -0.0154,
+            "fp_reduction_vs_base_sahi": 294
+          }
+        ],
+        "recall_delta": 0.1471,
+        "f1_delta": -0.075,
+        "best_tuned_f1_delta": 0.0057
       }
     },
     "stage2_defect": {
@@ -112,72 +193,309 @@
       "data_yaml": "C:\\Users\\ASUS\\Documents\\AI sem 5\\WORKSHOP II\\WORKSHOP-II-main\\WORKSHOP-II-main\\module_a\\validation_data\\spdd3k_7cls\\data.yaml",
       "split": "test",
       "imgsz": 640,
-      "map50": 0.2225,
-      "map50_95": 0.1977,
-      "precision": 0.6835,
-      "recall": 0.237,
+      "map50": 0.2239,
+      "map50_95": 0.1991,
+      "precision": 0.6923,
+      "recall": 0.2391,
       "operational_calibration_and_holdout": {
         "dataset": "SIL-IoT / SPDD-3K (Mendeley 10.17632/8x7wjsr94v.1 + Zenodo 10.5281/zenodo.21280336)",
         "stage2_imgsz": 640,
         "temperature_fit_on_val": {
-          "temperature": 4.0,
-          "nll_before": 1.1946,
-          "nll_after": 0.7619,
-          "ece_before": 0.5215,
-          "ece_after": 0.3188
+          "temperature": 12.0,
+          "nll_before": 1.1742,
+          "nll_after": 0.709,
+          "ece_before": 0.509,
+          "ece_after": 0.2431
         },
         "tuned_class_thresholds": {
-          "Normal": 0.6,
+          "Normal": 0.5,
           "Dirty or soiled": 0.35,
-          "Damaged": 0.6
+          "Damaged": 0.55
         },
+        "selected_mode_on_val": "threshold_ratio",
         "val_metrics": {
-          "total_panel_units": 344,
-          "detected_units": 344,
+          "selection_mode": "threshold_ratio",
+          "total_panel_units": 329,
+          "detected_units": 329,
           "gt_condition_counts": {
-            "Dirty or soiled": 235,
+            "Dirty or soiled": 220,
             "Normal": 53,
             "Damaged": 56
           },
           "predicted_condition_counts": {
-            "Uncertain": 175,
-            "Damaged": 71,
-            "Normal": 93,
+            "Uncertain": 52,
+            "Dirty or soiled": 120,
+            "Normal": 140,
+            "Damaged": 17
+          },
+          "per_class_metrics": {
+            "Normal": {
+              "gt": 53,
+              "pred": 140,
+              "tp": 40,
+              "precision": 0.2857,
+              "recall": 0.7547,
+              "f1": 0.4145
+            },
+            "Dirty or soiled": {
+              "gt": 220,
+              "pred": 120,
+              "tp": 93,
+              "precision": 0.775,
+              "recall": 0.4227,
+              "f1": 0.5471
+            },
+            "Damaged": {
+              "gt": 56,
+              "pred": 17,
+              "tp": 17,
+              "precision": 1.0,
+              "recall": 0.3036,
+              "f1": 0.4658
+            }
+          },
+          "confusion_matrix": {
+            "Normal": {
+              "Normal": 40,
+              "Dirty or soiled": 7,
+              "Damaged": 0,
+              "Uncertain": 6
+            },
+            "Dirty or soiled": {
+              "Normal": 98,
+              "Dirty or soiled": 93,
+              "Damaged": 0,
+              "Uncertain": 29
+            },
+            "Damaged": {
+              "Normal": 2,
+              "Dirty or soiled": 20,
+              "Damaged": 17,
+              "Uncertain": 17
+            }
+          },
+          "selective_classified_coverage": 0.8419,
+          "selective_3class_accuracy": 0.5415,
+          "binary_fault_precision": 0.9489,
+          "binary_fault_recall": 0.471,
+          "binary_fault_f1": 0.6295,
+          "ece_before": 0.509,
+          "ece_after": 0.2431,
+          "nll_before": 1.1742,
+          "nll_after": 0.709
+        },
+        "val_metrics_top_conf_baseline": {
+          "selection_mode": "top_conf",
+          "total_panel_units": 329,
+          "detected_units": 329,
+          "gt_condition_counts": {
+            "Dirty or soiled": 220,
+            "Normal": 53,
+            "Damaged": 56
+          },
+          "predicted_condition_counts": {
+            "Uncertain": 120,
+            "Normal": 179,
+            "Damaged": 25,
             "Dirty or soiled": 5
           },
-          "selective_classified_coverage": 0.4913,
-          "selective_3class_accuracy": 0.4734,
-          "binary_fault_precision": 0.9737,
-          "binary_fault_recall": 0.2543,
-          "binary_fault_f1": 0.4033,
-          "ece_before": 0.5215,
-          "ece_after": 0.3188,
-          "nll_before": 1.1946,
-          "nll_after": 0.7619
+          "per_class_metrics": {
+            "Normal": {
+              "gt": 53,
+              "pred": 179,
+              "tp": 45,
+              "precision": 0.2514,
+              "recall": 0.8491,
+              "f1": 0.3879
+            },
+            "Dirty or soiled": {
+              "gt": 220,
+              "pred": 5,
+              "tp": 1,
+              "precision": 0.2,
+              "recall": 0.0045,
+              "f1": 0.0089
+            },
+            "Damaged": {
+              "gt": 56,
+              "pred": 25,
+              "tp": 21,
+              "precision": 0.84,
+              "recall": 0.375,
+              "f1": 0.5185
+            }
+          },
+          "confusion_matrix": {
+            "Normal": {
+              "Normal": 45,
+              "Dirty or soiled": 0,
+              "Damaged": 0,
+              "Uncertain": 8
+            },
+            "Dirty or soiled": {
+              "Normal": 131,
+              "Dirty or soiled": 1,
+              "Damaged": 4,
+              "Uncertain": 84
+            },
+            "Damaged": {
+              "Normal": 3,
+              "Dirty or soiled": 4,
+              "Damaged": 21,
+              "Uncertain": 28
+            }
+          },
+          "selective_classified_coverage": 0.6353,
+          "selective_3class_accuracy": 0.3206,
+          "binary_fault_precision": 1.0,
+          "binary_fault_recall": 0.1087,
+          "binary_fault_f1": 0.1961,
+          "ece_before": 0.509,
+          "ece_after": 0.2431,
+          "nll_before": 1.1742,
+          "nll_after": 0.709
         },
         "test_holdout_metrics": {
-          "total_panel_units": 338,
-          "detected_units": 338,
+          "selection_mode": "threshold_ratio",
+          "total_panel_units": 308,
+          "detected_units": 308,
           "gt_condition_counts": {
-            "Dirty or soiled": 237,
+            "Dirty or soiled": 207,
             "Normal": 40,
             "Damaged": 61
           },
           "predicted_condition_counts": {
-            "Damaged": 84,
-            "Uncertain": 167,
-            "Normal": 83,
+            "Dirty or soiled": 96,
+            "Normal": 140,
+            "Uncertain": 54,
+            "Damaged": 18
+          },
+          "per_class_metrics": {
+            "Normal": {
+              "gt": 40,
+              "pred": 140,
+              "tp": 32,
+              "precision": 0.2286,
+              "recall": 0.8,
+              "f1": 0.3556
+            },
+            "Dirty or soiled": {
+              "gt": 207,
+              "pred": 96,
+              "tp": 73,
+              "precision": 0.7604,
+              "recall": 0.3527,
+              "f1": 0.4818
+            },
+            "Damaged": {
+              "gt": 61,
+              "pred": 18,
+              "tp": 17,
+              "precision": 0.9444,
+              "recall": 0.2787,
+              "f1": 0.4304
+            }
+          },
+          "confusion_matrix": {
+            "Normal": {
+              "Normal": 32,
+              "Dirty or soiled": 6,
+              "Damaged": 1,
+              "Uncertain": 1
+            },
+            "Dirty or soiled": {
+              "Normal": 102,
+              "Dirty or soiled": 73,
+              "Damaged": 0,
+              "Uncertain": 32
+            },
+            "Damaged": {
+              "Normal": 6,
+              "Dirty or soiled": 17,
+              "Damaged": 17,
+              "Uncertain": 21
+            }
+          },
+          "selective_classified_coverage": 0.8247,
+          "selective_3class_accuracy": 0.4803,
+          "binary_fault_precision": 0.9386,
+          "binary_fault_recall": 0.3993,
+          "binary_fault_f1": 0.5602,
+          "ece_before": 0.4897,
+          "ece_after": 0.2263,
+          "nll_before": 1.1494,
+          "nll_after": 0.7069
+        },
+        "test_holdout_top_conf_baseline": {
+          "selection_mode": "top_conf",
+          "total_panel_units": 308,
+          "detected_units": 308,
+          "gt_condition_counts": {
+            "Dirty or soiled": 207,
+            "Normal": 40,
+            "Damaged": 61
+          },
+          "predicted_condition_counts": {
+            "Uncertain": 113,
+            "Normal": 164,
+            "Damaged": 27,
             "Dirty or soiled": 4
           },
-          "selective_classified_coverage": 0.5059,
-          "selective_3class_accuracy": 0.4737,
-          "binary_fault_precision": 0.9659,
-          "binary_fault_recall": 0.2852,
-          "binary_fault_f1": 0.4404,
-          "ece_before": 0.5146,
-          "ece_after": 0.3133,
-          "nll_before": 1.1855,
-          "nll_after": 0.7605
+          "per_class_metrics": {
+            "Normal": {
+              "gt": 40,
+              "pred": 164,
+              "tp": 37,
+              "precision": 0.2256,
+              "recall": 0.925,
+              "f1": 0.3627
+            },
+            "Dirty or soiled": {
+              "gt": 207,
+              "pred": 4,
+              "tp": 3,
+              "precision": 0.75,
+              "recall": 0.0145,
+              "f1": 0.0284
+            },
+            "Damaged": {
+              "gt": 61,
+              "pred": 27,
+              "tp": 23,
+              "precision": 0.8519,
+              "recall": 0.377,
+              "f1": 0.5227
+            }
+          },
+          "confusion_matrix": {
+            "Normal": {
+              "Normal": 37,
+              "Dirty or soiled": 0,
+              "Damaged": 1,
+              "Uncertain": 2
+            },
+            "Dirty or soiled": {
+              "Normal": 121,
+              "Dirty or soiled": 3,
+              "Damaged": 3,
+              "Uncertain": 80
+            },
+            "Damaged": {
+              "Normal": 6,
+              "Dirty or soiled": 1,
+              "Damaged": 23,
+              "Uncertain": 31
+            }
+          },
+          "selective_classified_coverage": 0.6331,
+          "selective_3class_accuracy": 0.3231,
+          "binary_fault_precision": 0.9677,
+          "binary_fault_recall": 0.1119,
+          "binary_fault_f1": 0.2007,
+          "ece_before": 0.4897,
+          "ece_after": 0.2263,
+          "nll_before": 1.1494,
+          "nll_after": 0.7069
         }
       }
     }
@@ -186,20 +504,26 @@
     "schema_version": "1.0",
     "source": "spdd3k_val_calibrated",
     "validation_dataset": "SIL-IoT / SPDD-3K (val=300, test=300)",
-    "temperature": 4.0,
-    "val_ece_before": 0.5215,
-    "val_ece_after": 0.3188,
-    "test_ece_before": 0.5146,
-    "test_ece_after": 0.3133,
+    "temperature": 12.0,
+    "selection_mode": "threshold_ratio",
+    "val_ece_before": 0.509,
+    "val_ece_after": 0.2431,
+    "test_ece_before": 0.4897,
+    "test_ece_after": 0.2263,
     "min_crop_px": 24,
     "crop_pad_ratio": 0.12,
     "stage2_imgsz": 640,
     "class_thresholds": {
-      "Normal": 0.6,
+      "Normal": 0.5,
       "Dirty or soiled": 0.35,
-      "Damaged": 0.6
+      "Damaged": 0.55
     },
-    "note": "Fitted via post-hoc NLL temperature scaling on SPDD-3K val (300 RGB frames) and verified out-of-sample on SPDD-3K test (300 unseen RGB frames)."
+    "recommended_sahi": {
+      "method": "wbf",
+      "tile_conf": 0.55,
+      "ios_thr": 0.0
+    },
+    "note": "Fitted via post-hoc NLL temperature scaling + val-selected threshold-ratio decision rule on SPDD-3K val (300 RGB frames) and verified out-of-sample on SPDD-3K test (300 unseen RGB frames)."
   },
   "inference_enhancements": {
     "batched_stage2": true,

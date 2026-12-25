@@ -1,0 +1,11 @@
+{
+  "dataset": "SPDD-3K",
+  "parent_doi": "10.17632/8x7wjsr94v.1",
+  "split_policy": "fixed 80/10/10 stratified on Mendeley v1",
+  "counts": {
+    "train": 2400,
+    "val": 300,
+    "test": 300
+  },
+  "total": 3000
+}

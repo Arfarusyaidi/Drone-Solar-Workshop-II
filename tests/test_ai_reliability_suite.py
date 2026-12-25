@@ -63,7 +63,7 @@ def test_1_module_a_reliability() -> None:
     assert 0.5 < p_soft < p_raw, (p_raw, p_soft)
     assert abs(MOD_A.apply_temperature_scaling(p_raw, 1.0) - p_raw) < 1e-6
 
-    # SAHI tiling covers entire frame & NMS deduplicates overlapping boxes
+    # SAHI tiling covers entire frame & NMS/IoS/WBF deduplicates overlapping & border-clipped boxes
     tiles = MOD_A.slice_image_tiles(1280, 720, grid=(2, 2), overlap=0.20)
     assert len(tiles) == 4
     merged = MOD_A.merge_tiled_boxes(
@@ -71,6 +71,29 @@ def test_1_module_a_reliability() -> None:
         iou_thr=0.45,
     )
     assert len(merged) == 2 and abs(merged[0][4] - 0.90) < 1e-6, merged
+
+    # Containment (IoS) suppresses tile-border fragment nested inside full-frame box (IoU < 0.45, IoS = 1.0)
+    merged_ios = MOD_A.merge_tiled_boxes(
+        [(100, 100, 200, 200, 0.88), (110, 110, 145, 145, 0.72), (10, 10, 22, 22, 0.65)],
+        iou_thr=0.45,
+        ios_thr=0.65,
+        min_box_px=20,
+    )
+    assert len(merged_ios) == 1 and merged_ios[0][:4] == (100, 100, 200, 200), merged_ios
+
+    # Weighted Boxes Fusion (WBF) blends overlapping coordinates weighted by confidence
+    merged_wbf = MOD_A.merge_tiled_boxes(
+        [(100, 100, 160, 160, 0.90), (110, 100, 170, 160, 0.90)],
+        iou_thr=0.45,
+        method="wbf",
+    )
+    assert len(merged_wbf) == 1 and 104 <= merged_wbf[0][0] <= 106 and 164 <= merged_wbf[0][2] <= 166, merged_wbf
+
+    # Temperature scaling search is not artificially capped at T=4.0 for severely overconfident logits
+    overconf_probs = [0.95] * 20
+    overconf_labels = [1] * 11 + [0] * 9
+    t_res = EVA.fit_temperature_scaling(overconf_probs, overconf_labels)
+    assert t_res["temperature"] > 4.0 and t_res["nll_after"] < t_res["nll_before"], t_res
 
     # Offline batch audit & saved calibration artifacts
     assert MOD_A.DEFAULT_METRICS_PATH.is_file() and MOD_A.DEFAULT_CALIBRATION_PATH.is_file()
@@ -116,6 +139,28 @@ def test_1_module_a_reliability() -> None:
     assert out["detections"][0]["skip_reason"] == "crop_too_small" and out["detections"][0]["status"] == "Uncertain"
     assert out["detections"][1]["condition"] == "Normal" and out["detections"][1]["status"] == "Classified"
 
+    # threshold_ratio selection prevents Dirty or soiled from being drowned out by higher-threshold Normal boxes
+    class _FakeDualCondModel:
+        def predict(self, source, **kw):
+            # Box 0: Non Defective (raw 0.52 -> cal@T=12 ~0.5017, ratio vs 0.50 = 1.003)
+            # Box 1: Dusty        (raw 0.45 -> cal@T=12 ~0.4958, ratio vs 0.35 = 1.417) -> must win!
+            return [_FakeRes([_FakeBox([0, 0, 50, 50], 0.52, cls_id=0), _FakeBox([5, 5, 45, 45], 0.45, cls_id=1)])]
+
+    eng.condition_model = _FakeDualCondModel()
+    eng.condition_names = {0: "Non Defective", 1: "Dusty"}
+    out_ratio = eng.infer(
+        dummy_img,
+        image_id="ratio_test",
+        min_crop_px=24,
+        calibration={
+            "temperature": 12.0,
+            "selection_mode": "threshold_ratio",
+            "class_thresholds": {"Normal": 0.50, "Dirty or soiled": 0.35, "Damaged": 0.55},
+        },
+    )
+    assert out_ratio["detections"][1]["condition"] == "Dirty or soiled", out_ratio["detections"][1]
+    assert out_ratio["detections"][1]["status"] == "Classified", out_ratio["detections"][1]
+
     # RDK X5 BPU YOLO head decoder decodes (1, 5, N) tensor cleanly
     raw_bpu = np.zeros((1, 5, 4), dtype=np.float32)
     raw_bpu[0, :, 0] = [320.0, 240.0, 80.0, 60.0, 0.86]
@@ -144,6 +189,20 @@ def test_2_module_b_verifier_and_shield() -> None:
     assert bm["metrics"]["f1"] >= 0.90, bm["metrics"]
     assert bm["metrics"]["ece"] <= 0.08, bm["metrics"]
     assert bm["runtime_verification"]["pure_json_parity_max_err"] < 1e-4
+
+    # Feature diversity & high-confidence ghost stress test (must not over-rely on mean_conf alone)
+    assert bm["feature_importances"].get("mean_conf", 1.0) <= 0.75, bm["feature_importances"]
+    stress = bm.get("high_conf_ghost_stress_test") or {}
+    assert stress.get("fp_suppression_pct", 0.0) >= 85.0, stress
+    assert stress.get("f1", 0.0) >= 0.85, stress
+
+    # Loaded PureJsonGBDT must reject a high-confidence (0.88) unstable/jittery ghost track
+    pure_verifier = MOD_B.PureJsonGBDT.from_file(w_path)
+    # Features order: n_eff, n_obs, miss_ratio, mean_conf, conf_std, mean_nis, class_agreement,
+    #                 trunc_ratio, dim_cv, sigma_last, gmc_residual_m, aspect_ratio_err
+    high_conf_jittery_ghost = [1.0, 2.0, 0.75, 0.88, 0.14, 18.0, 0.5, 0.0, 0.45, 0.85, 0.35, 1.4]
+    ghost_p = pure_verifier.predict_proba(high_conf_jittery_ghost)
+    assert ghost_p < 0.50, f"High-conf jittery ghost should be rejected (<0.50), got {ghost_p:.4f}"
 
     # Hard Physics Safety Shield: even if ML verifier always returns 0.99, a single-viewpoint track CANNOT be verified
     class _AlwaysHighML:

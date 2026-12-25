@@ -80,14 +80,14 @@ def compute_nll(probs: Sequence[float], labels: Sequence[int], temperature: floa
 
 
 def fit_temperature_scaling(probs: Sequence[float], labels: Sequence[int]) -> Dict[str, Any]:
-    """Grid-search optimal temperature T in [0.5, 4.0] minimizing binary cross-entropy (NLL)."""
+    """Grid-search optimal temperature T in [0.5, 12.0] minimizing binary cross-entropy (NLL)."""
     if not probs or len(probs) != len(labels):
         return {"temperature": 1.0, "nll_before": None, "nll_after": None, "ece_before": None, "ece_after": None}
 
     best_t = 1.0
     best_nll = compute_nll(probs, labels, 1.0)
-    for step in range(50, 401, 5):
-        cand_t = step / 100.0
+    grid = [step / 100.0 for step in range(50, 401, 5)] + [step / 10.0 for step in range(41, 121)]
+    for cand_t in grid:
         val = compute_nll(probs, labels, cand_t)
         if val < best_nll:
             best_nll = val
@@ -255,7 +255,7 @@ def evaluate_stage1_sahi_vs_single(
     conf: float = mod_a.MODEL1_CONF,
     max_sahi_samples: int = 60,
 ) -> Optional[Dict[str, Any]]:
-    """Compare Single-Pass (640) vs 2x2 SAHI Tiled Stage-1 detection on high-res 4K/5K UAV images."""
+    """Compare Single-Pass (640) vs baseline & tuned 2x2 SAHI Tiled Stage-1 detection on 4K/5K UAV images."""
     import cv2
 
     val_img_dir = panel_data_yaml.parent / "images" / "val"
@@ -270,8 +270,14 @@ def evaluate_stage1_sahi_vs_single(
     sampled = imgs[::step][:max_sahi_samples]
 
     eng = mod_a.ModuleAInference(calibration_path=None)
-    tp_s, fp_s, fn_s = 0, 0, 0
-    tp_t, fp_t, fn_t = 0, 0, 0
+    # Cache raw single-pass and 4-tile predictions once so merge/threshold sweep costs zero extra GPU/CPU passes
+    cached_frames: List[
+        Tuple[
+            List[Tuple[float, float, float, float]],
+            List[Tuple[float, float, float, float, float]],
+            List[Tuple[float, float, float, float, float]],
+        ]
+    ] = []
     total_gt = 0
 
     for im_p in sampled:
@@ -287,18 +293,26 @@ def evaluate_stage1_sahi_vs_single(
                 if len(parts) >= 5:
                     gt.append(_xywhn_to_xyxy(float(parts[1]), float(parts[2]), float(parts[3]), float(parts[4]), w, h))
         total_gt += len(gt)
-        boxes_single = eng._predict_stage1_boxes(arr, conf=conf, tiled=False)
-        boxes_tiled = eng._predict_stage1_boxes(arr, conf=conf, tiled=True, tile_overlap=0.20)
-        ts, fs, ns = _greedy_match_prf1(gt, boxes_single, iou_thr=0.50)
-        tt, ft, nt = _greedy_match_prf1(gt, boxes_tiled, iou_thr=0.50)
-        tp_s += ts
-        fp_s += fs
-        fn_s += ns
-        tp_t += tt
-        fp_t += ft
-        fn_t += nt
 
-    def _metrics(tp: int, fp: int, fn: int) -> Dict[str, float]:
+        tile_coords = mod_a.slice_image_tiles(w, h, grid=(2, 2), overlap=0.20)
+        batch_imgs = [arr] + [arr[ty1:ty2, tx1:tx2] for tx1, ty1, tx2, ty2 in tile_coords]
+        offsets = [(0, 0)] + [(tx1, ty1) for tx1, ty1, _, _ in tile_coords]
+        results = eng.panel_model.predict(source=batch_imgs, imgsz=640, conf=conf, device=eng.device, verbose=False)
+
+        full_boxes: List[Tuple[float, float, float, float, float]] = []
+        tile_boxes: List[Tuple[float, float, float, float, float]] = []
+        for idx_pass, (res, (ox, oy)) in enumerate(zip(results, offsets)):
+            target = full_boxes if idx_pass == 0 else tile_boxes
+            for box in res.boxes:
+                bx1, by1, bx2, by2 = box.xyxy[0].tolist()
+                gx1 = max(0.0, min(bx1 + ox, float(w - 1)))
+                gy1 = max(0.0, min(by1 + oy, float(h - 1)))
+                gx2 = max(gx1 + 1.0, min(bx2 + ox, float(w)))
+                gy2 = max(gy1 + 1.0, min(by2 + oy, float(h)))
+                target.append((gx1, gy1, gx2, gy2, float(box.conf[0])))
+        cached_frames.append((gt, full_boxes, tile_boxes))
+
+    def _metrics(tp: int, fp: int, fn: int) -> Dict[str, Any]:
         prec = tp / max(1, tp + fp)
         rec = tp / max(1, tp + fn)
         f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
@@ -311,15 +325,60 @@ def evaluate_stage1_sahi_vs_single(
             "fn": fn,
         }
 
-    m_single = _metrics(tp_s, fp_s, fn_s)
-    m_tiled = _metrics(tp_t, fp_t, fn_t)
+    def _eval_config(
+        *,
+        use_tiles: bool,
+        full_conf: float = conf,
+        tile_conf: float = conf,
+        iou_thr: float = 0.45,
+        ios_thr: float = 0.0,
+        method: str = "nms",
+    ) -> Dict[str, Any]:
+        tp = fp = fn = 0
+        for gt, full_b, tile_b in cached_frames:
+            f_keep = [b for b in full_b if b[4] >= full_conf]
+            if not use_tiles:
+                preds = [(int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2)), c) for x1, y1, x2, y2, c in f_keep]
+            else:
+                t_keep = [b for b in tile_b if b[4] >= tile_conf]
+                preds = mod_a.merge_tiled_boxes(f_keep + t_keep, iou_thr=iou_thr, ios_thr=ios_thr, method=method)
+            t, f, n = _greedy_match_prf1(gt, preds, iou_thr=0.50)
+            tp += t
+            fp += f
+            fn += n
+        return _metrics(tp, fp, fn)
+
+    m_single = _eval_config(use_tiles=False, full_conf=conf)
+    m_tiled_base = _eval_config(use_tiles=True, full_conf=conf, tile_conf=conf, iou_thr=0.45, ios_thr=0.0, method="nms")
+
+    sweep_rows: List[Dict[str, Any]] = []
+    for method in ("nms", "wbf"):
+        for ios_thr in (0.0, 0.65):
+            for t_conf in (0.25, 0.35, 0.45, 0.55):
+                m = _eval_config(use_tiles=True, full_conf=conf, tile_conf=t_conf, iou_thr=0.45, ios_thr=ios_thr, method=method)
+                sweep_rows.append(
+                    {
+                        "method": method,
+                        "tile_conf": t_conf,
+                        "ios_thr": ios_thr,
+                        **m,
+                        "f1_delta_vs_single": round(m["f1_iou50"] - m_single["f1_iou50"], 4),
+                        "fp_reduction_vs_base_sahi": m_tiled_base["fp"] - m["fp"],
+                    }
+                )
+    sweep_rows.sort(key=lambda r: (r["f1_iou50"], r["precision_iou50"]), reverse=True)
+    best_tuned = sweep_rows[0] if sweep_rows else None
+
     return {
-        "evaluated_4k_uav_frames": len(sampled),
+        "evaluated_4k_uav_frames": len(cached_frames),
         "ground_truth_panels": total_gt,
         "single_pass_640": m_single,
-        "sahi_2x2_tiled_640": m_tiled,
-        "recall_delta": round(m_tiled["recall_iou50"] - m_single["recall_iou50"], 4),
-        "f1_delta": round(m_tiled["f1_iou50"] - m_single["f1_iou50"], 4),
+        "sahi_2x2_tiled_640": m_tiled_base,
+        "sahi_2x2_best_tuned": best_tuned,
+        "sahi_sweep_top5": sweep_rows[:5],
+        "recall_delta": round(m_tiled_base["recall_iou50"] - m_single["recall_iou50"], 4),
+        "f1_delta": round(m_tiled_base["f1_iou50"] - m_single["f1_iou50"], 4),
+        "best_tuned_f1_delta": round(best_tuned["f1_delta_vs_single"], 4) if best_tuned else None,
     }
 
 
@@ -349,6 +408,8 @@ def prepare_spdd3k_7cls_yolo(spdd_dir: Path) -> Path:
                 except OSError:
                     shutil.copy2(img_p, dst_img)
 
+        from prepare_spdd3k_dataset import format_yolo_boxes, remap_spdd3k_boxes_to_7cls
+
         for lbl_p in sorted(src_lbl_dir.glob("*.txt")):
             raw_boxes: List[Tuple[int, float, float, float, float]] = []
             for line in lbl_p.read_text(encoding="utf-8").splitlines():
@@ -356,23 +417,8 @@ def prepare_spdd3k_7cls_yolo(spdd_dir: Path) -> Path:
                 if len(parts) >= 5:
                     raw_boxes.append((int(parts[0]), float(parts[1]), float(parts[2]), float(parts[3]), float(parts[4])))
 
-            defects = [b for b in raw_boxes if b[0] in (0, 1, 2)]
-            remapped_lines: List[str] = []
-            for cls_id, cx, cy, bw, bh in raw_boxes:
-                if cls_id == 0:
-                    remapped_lines.append(f"0 {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}")
-                elif cls_id == 1:
-                    remapped_lines.append(f"1 {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}")
-                elif cls_id == 2:
-                    remapped_lines.append(f"2 {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}")
-                elif cls_id == 3:
-                    # Physical containment gate: panel is Non Defective iff no defect center is inside it
-                    x1, y1, x2, y2 = cx - 0.5 * bw, cy - 0.5 * bh, cx + 0.5 * bw, cy + 0.5 * bh
-                    has_defect = any((x1 <= dcx <= x2) and (y1 <= dcy <= y2) for _, dcx, dcy, _, _ in defects)
-                    if not has_defect:
-                        remapped_lines.append(f"4 {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}")
-
-            (dst_lbl_dir / lbl_p.name).write_text("\n".join(remapped_lines) + ("\n" if remapped_lines else ""), encoding="utf-8")
+            remapped = remap_spdd3k_boxes_to_7cls(raw_boxes)
+            (dst_lbl_dir / lbl_p.name).write_text(format_yolo_boxes(remapped), encoding="utf-8")
 
     yaml_path = out_dir / "data.yaml"
     yaml_text = (
@@ -534,23 +580,48 @@ def calibrate_and_evaluate_stage2_spdd3k(
         # Keep thresholds within safe operational bounds [0.35, 0.70]
         tuned_thresholds[cond_name] = round(min(max(best_thr, 0.35), 0.70), 2)
 
-    def _eval_split(recs: List[Dict[str, Any]], temperature: float, thresholds: Mapping[str, float]) -> Dict[str, Any]:
+    def _eval_split(
+        recs: List[Dict[str, Any]],
+        temperature: float,
+        thresholds: Mapping[str, float],
+        *,
+        selection_mode: str = "top_conf",
+    ) -> Dict[str, Any]:
         det = [r for r in recs if r["pred_top_condition"] is not None]
         raw_probs = [r["pred_top_conf"] for r in det]
         cal_probs = [mod_a.apply_temperature_scaling(p, temperature) for p in raw_probs]
         corr = [r["is_correct_top"] for r in det]
 
+        classes = ("Normal", "Dirty or soiled", "Damaged")
         classified = 0
         correct_classified = 0
         gt_anom_tp = gt_anom_fp = gt_anom_fn = 0
         dist_gt = Counter(r["gt_condition"] for r in recs)
         dist_pred = Counter()
+        conf_mat: Dict[str, Dict[str, int]] = {
+            gt_k: {pr_k: 0 for pr_k in (*classes, "Uncertain")} for gt_k in classes
+        }
 
         for r in recs:
-            top_c = r["pred_top_condition"]
-            cal_c = mod_a.apply_temperature_scaling(r["pred_top_conf"], temperature) if top_c is not None else 0.0
-            final_c = top_c if (top_c is not None and cal_c >= float(thresholds.get(top_c, 0.50))) else "Uncertain"
+            if selection_mode == "threshold_ratio":
+                passing: List[Tuple[float, str]] = []
+                for cname in classes:
+                    raw_s = float(r["scores"].get(cname, 0.0))
+                    if raw_s <= 0.0:
+                        continue
+                    cal_s = mod_a.apply_temperature_scaling(raw_s, temperature)
+                    thr = max(1e-3, float(thresholds.get(cname, 0.50)))
+                    if cal_s >= thr:
+                        passing.append((cal_s / thr, cname))
+                final_c = max(passing, key=lambda kv: kv[0])[1] if passing else "Uncertain"
+            else:
+                top_c = r["pred_top_condition"]
+                cal_c = mod_a.apply_temperature_scaling(r["pred_top_conf"], temperature) if top_c is not None else 0.0
+                final_c = top_c if (top_c is not None and cal_c >= float(thresholds.get(top_c, 0.50))) else "Uncertain"
+
             dist_pred[final_c] += 1
+            if r["gt_condition"] in conf_mat:
+                conf_mat[r["gt_condition"]][final_c] = conf_mat[r["gt_condition"]].get(final_c, 0) + 1
             if final_c != "Uncertain":
                 classified += 1
                 if final_c == r["gt_condition"]:
@@ -566,15 +637,35 @@ def calibrate_and_evaluate_stage2_spdd3k(
             elif not pred_fault and gt_fault:
                 gt_anom_fn += 1
 
+        per_class: Dict[str, Dict[str, Any]] = {}
+        for cname in classes:
+            c_tp = conf_mat[cname][cname]
+            c_gt = int(dist_gt.get(cname, 0))
+            c_pr = int(dist_pred.get(cname, 0))
+            c_prec = c_tp / max(1, c_pr)
+            c_rec = c_tp / max(1, c_gt)
+            c_f1 = (2 * c_prec * c_rec / (c_prec + c_rec)) if (c_prec + c_rec) > 0 else 0.0
+            per_class[cname] = {
+                "gt": c_gt,
+                "pred": c_pr,
+                "tp": c_tp,
+                "precision": round(c_prec, 4),
+                "recall": round(c_rec, 4),
+                "f1": round(c_f1, 4),
+            }
+
         a_prec = gt_anom_tp / max(1, gt_anom_tp + gt_anom_fp)
         a_rec = gt_anom_tp / max(1, gt_anom_tp + gt_anom_fn)
         a_f1 = (2 * a_prec * a_rec / (a_prec + a_rec)) if (a_prec + a_rec) > 0 else 0.0
 
         return {
+            "selection_mode": selection_mode,
             "total_panel_units": len(recs),
             "detected_units": len(det),
             "gt_condition_counts": dict(dist_gt),
             "predicted_condition_counts": dict(dist_pred),
+            "per_class_metrics": per_class,
+            "confusion_matrix": conf_mat,
             "selective_classified_coverage": round(classified / max(1, len(recs)), 4),
             "selective_3class_accuracy": round(correct_classified / max(1, classified), 4),
             "binary_fault_precision": round(a_prec, 4),
@@ -586,13 +677,21 @@ def calibrate_and_evaluate_stage2_spdd3k(
             "nll_after": compute_nll(raw_probs, corr, temperature),
         }
 
+    val_top = _eval_split(val_recs, opt_t, tuned_thresholds, selection_mode="top_conf")
+    val_ratio = _eval_split(val_recs, opt_t, tuned_thresholds, selection_mode="threshold_ratio")
+    # Choose selection mode strictly on `val` (zero test-set peeking)
+    selected_mode = "threshold_ratio" if val_ratio["binary_fault_f1"] >= val_top["binary_fault_f1"] else "top_conf"
+
     return {
         "dataset": "SIL-IoT / SPDD-3K (Mendeley 10.17632/8x7wjsr94v.1 + Zenodo 10.5281/zenodo.21280336)",
         "stage2_imgsz": stage2_imgsz,
         "temperature_fit_on_val": temp_fit,
         "tuned_class_thresholds": tuned_thresholds,
-        "val_metrics": _eval_split(val_recs, opt_t, tuned_thresholds),
-        "test_holdout_metrics": _eval_split(test_recs, opt_t, tuned_thresholds),
+        "selected_mode_on_val": selected_mode,
+        "val_metrics": val_ratio if selected_mode == "threshold_ratio" else val_top,
+        "val_metrics_top_conf_baseline": val_top,
+        "test_holdout_metrics": _eval_split(test_recs, opt_t, tuned_thresholds, selection_mode=selected_mode),
+        "test_holdout_top_conf_baseline": _eval_split(test_recs, opt_t, tuned_thresholds, selection_mode="top_conf"),
     }
 
 
@@ -628,22 +727,25 @@ def run_evaluation(
     panel_data: Optional[Path] = None,
     defect_data: Optional[Path] = None,
     spdd3k_dir: Optional[Path] = None,
+    defect_weights: Path = mod_a.DEFECT_WEIGHTS,
+    skip_stage1: bool = False,
     metrics_out: Path = mod_a.DEFAULT_METRICS_PATH,
     calibration_out: Optional[Path] = mod_a.DEFAULT_CALIBRATION_PATH,
 ) -> Dict[str, Any]:
     t0 = time.perf_counter()
+    defect_weights = Path(defect_weights)
     audit = audit_batch_results_json(audit_json) if audit_json.is_file() else {}
     panel_ckpt = inspect_checkpoint_metadata(mod_a.PANEL_WEIGHTS)
-    defect_ckpt = inspect_checkpoint_metadata(mod_a.DEFECT_WEIGHTS)
+    defect_ckpt = inspect_checkpoint_metadata(defect_weights)
 
     # Auto-discover downloaded validation splits when present locally
-    if panel_data is None and DEFAULT_KWMK_YAML.is_file():
+    if not skip_stage1 and panel_data is None and DEFAULT_KWMK_YAML.is_file():
         panel_data = DEFAULT_KWMK_YAML
     if spdd3k_dir is None and (DEFAULT_SPDD3K_DIR / "images" / "val").is_dir():
         spdd3k_dir = DEFAULT_SPDD3K_DIR
 
     val_panel: Optional[Dict[str, Any]] = None
-    if panel_data is not None and panel_data.is_file():
+    if not skip_stage1 and panel_data is not None and panel_data.is_file():
         val_panel = _run_ultralytics_val(mod_a.PANEL_WEIGHTS, panel_data, imgsz=640, split="val")
         sahi_cmp = evaluate_stage1_sahi_vs_single(panel_data, conf=mod_a.MODEL1_CONF, max_sahi_samples=60)
         if sahi_cmp is not None:
@@ -654,22 +756,36 @@ def run_evaluation(
         remapped_yaml = prepare_spdd3k_7cls_yolo(spdd3k_dir)
         if defect_data is None:
             defect_data = remapped_yaml
-        spdd3k_op = calibrate_and_evaluate_stage2_spdd3k(spdd3k_dir, defect_weights=mod_a.DEFECT_WEIGHTS, stage2_imgsz=640)
+        spdd3k_op = calibrate_and_evaluate_stage2_spdd3k(spdd3k_dir, defect_weights=defect_weights, stage2_imgsz=640)
 
     val_defect: Optional[Dict[str, Any]] = None
     if defect_data is not None and defect_data.is_file():
-        val_defect = _run_ultralytics_val(mod_a.DEFECT_WEIGHTS, defect_data, imgsz=640, split="test" if spdd3k_op else "val")
+        val_defect = _run_ultralytics_val(defect_weights, defect_data, imgsz=640, split="test" if spdd3k_op else "val")
         if spdd3k_op is not None:
             val_defect["operational_calibration_and_holdout"] = spdd3k_op
 
     if spdd3k_op is not None:
         t_fit = spdd3k_op["temperature_fit_on_val"]
         t_hold = spdd3k_op["test_holdout_metrics"]
+        rec_sahi = None
+        if isinstance(val_panel, Mapping):
+            bt = ((val_panel.get("sahi_4k_uav_comparison") or {}).get("sahi_2x2_best_tuned"))
+            if isinstance(bt, Mapping):
+                rec_sahi = {
+                    "method": bt.get("method", "wbf"),
+                    "tile_conf": bt.get("tile_conf", 0.55),
+                    "ios_thr": bt.get("ios_thr", 0.0),
+                }
+        elif skip_stage1:
+            existing_cal = mod_a.load_calibration(mod_a.DEFAULT_CALIBRATION_PATH)
+            if isinstance(existing_cal, Mapping) and isinstance(existing_cal.get("recommended_sahi"), Mapping):
+                rec_sahi = dict(existing_cal["recommended_sahi"])
         cal_payload = {
             "schema_version": "1.0",
             "source": "spdd3k_val_calibrated",
             "validation_dataset": "SIL-IoT / SPDD-3K (val=300, test=300)",
             "temperature": t_fit["temperature"],
+            "selection_mode": spdd3k_op.get("selected_mode_on_val", "threshold_ratio"),
             "val_ece_before": t_fit["ece_before"],
             "val_ece_after": t_fit["ece_after"],
             "test_ece_before": t_hold["ece_before"],
@@ -678,9 +794,10 @@ def run_evaluation(
             "crop_pad_ratio": mod_a.DEFAULT_CROP_PAD_RATIO,
             "stage2_imgsz": 640,
             "class_thresholds": spdd3k_op["tuned_class_thresholds"],
+            "recommended_sahi": rec_sahi,
             "note": (
-                "Fitted via post-hoc NLL temperature scaling on SPDD-3K val (300 RGB frames) and "
-                "verified out-of-sample on SPDD-3K test (300 unseen RGB frames)."
+                "Fitted via post-hoc NLL temperature scaling + val-selected threshold-ratio decision rule "
+                "on SPDD-3K val (300 RGB frames) and verified out-of-sample on SPDD-3K test (300 unseen RGB frames)."
             ),
         }
     else:
@@ -720,6 +837,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--panel-data", default=None, help="Optional Ultralytics data.yaml for Stage-1 validation")
     ap.add_argument("--defect-data", default=None, help="Optional Ultralytics data.yaml for Stage-2 validation")
     ap.add_argument("--spdd3k-dir", default=None, help="Optional SPDD-3K root directory containing images/{val,test} & labels/{val,test}")
+    ap.add_argument("--defect-weights", default=str(mod_a.DEFECT_WEIGHTS), help="Stage-2 defect checkpoint (.pt) to evaluate")
+    ap.add_argument("--skip-stage1", action="store_true", help="Skip Stage-1 4K SAHI validation (fast Stage-2 candidate screening)")
     ap.add_argument("--metrics-out", default=str(mod_a.DEFAULT_METRICS_PATH))
     ap.add_argument("--calibration-out", default=str(mod_a.DEFAULT_CALIBRATION_PATH))
     args = ap.parse_args(argv)
@@ -729,6 +848,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         panel_data=Path(args.panel_data) if args.panel_data else None,
         defect_data=Path(args.defect_data) if args.defect_data else None,
         spdd3k_dir=Path(args.spdd3k_dir) if args.spdd3k_dir else None,
+        defect_weights=Path(args.defect_weights),
+        skip_stage1=bool(args.skip_stage1),
         metrics_out=Path(args.metrics_out),
         calibration_out=Path(args.calibration_out),
     )

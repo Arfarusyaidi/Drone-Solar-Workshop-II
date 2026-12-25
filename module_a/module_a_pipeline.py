@@ -129,16 +129,81 @@ def _box_iou_xyxy(a: Sequence[float], b: Sequence[float]) -> float:
     return inter / denom if denom > 0.0 else 0.0
 
 
+def _box_ios_xyxy(a: Sequence[float], b: Sequence[float]) -> float:
+    """Intersection over Smaller box (IoS): catches tile-border fragments nested inside larger detections."""
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
+    inter = iw * ih
+    if inter <= 0.0:
+        return 0.0
+    area_a = max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1])
+    area_b = max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+    denom = min(area_a, area_b)
+    return inter / denom if denom > 0.0 else 0.0
+
+
 def merge_tiled_boxes(
     boxes: Sequence[Tuple[float, float, float, float, float]],
     *,
     iou_thr: float = 0.45,
+    ios_thr: float = 0.0,
+    min_box_px: int = 0,
+    method: str = "nms",
 ) -> List[Tuple[int, int, int, int, float]]:
-    """Greedy NMS/NMM merge for SAHI-style overlapping tiles. Input: (x1, y1, x2, y2, conf)."""
-    ordered = sorted(boxes, key=lambda b: b[4], reverse=True)
+    """Merge SAHI-style overlapping tile boxes using greedy NMS or Weighted Boxes Fusion (WBF),
+    with optional IoS containment suppression and minimum box-size noise filtering.
+    Input: (x1, y1, x2, y2, conf)."""
+    filtered: List[Tuple[float, float, float, float, float]] = []
+    for x1, y1, x2, y2, c in boxes:
+        if min_box_px > 0 and min(x2 - x1, y2 - y1) < min_box_px:
+            continue
+        filtered.append((float(x1), float(y1), float(x2), float(y2), float(c)))
+    ordered = sorted(filtered, key=lambda b: b[4], reverse=True)
+
+    def _matches(a: Sequence[float], b: Sequence[float]) -> bool:
+        if _box_iou_xyxy(a, b) >= iou_thr:
+            return True
+        if ios_thr > 0.0 and _box_ios_xyxy(a, b) >= ios_thr:
+            return True
+        return False
+
+    if str(method).lower() == "wbf":
+        clusters: List[List[Tuple[float, float, float, float, float]]] = []
+        fused_boxes: List[Tuple[float, float, float, float, float]] = []
+        for cand in ordered:
+            best_idx = -1
+            best_score = -1.0
+            for idx, rep in enumerate(fused_boxes):
+                iou = _box_iou_xyxy(cand, rep)
+                ios = _box_ios_xyxy(cand, rep) if ios_thr > 0.0 else 0.0
+                if iou >= iou_thr or (ios_thr > 0.0 and ios >= ios_thr):
+                    sc = max(iou, ios)
+                    if sc > best_score:
+                        best_score = sc
+                        best_idx = idx
+            if best_idx < 0:
+                clusters.append([cand])
+                fused_boxes.append(cand)
+            else:
+                clusters[best_idx].append(cand)
+                cl = clusters[best_idx]
+                wsum = sum(max(1e-6, b[4]) for b in cl)
+                fx1 = sum(b[0] * max(1e-6, b[4]) for b in cl) / wsum
+                fy1 = sum(b[1] * max(1e-6, b[4]) for b in cl) / wsum
+                fx2 = sum(b[2] * max(1e-6, b[4]) for b in cl) / wsum
+                fy2 = sum(b[3] * max(1e-6, b[4]) for b in cl) / wsum
+                fconf = max(b[4] for b in cl)
+                fused_boxes[best_idx] = (fx1, fy1, fx2, fy2, fconf)
+        fused_boxes.sort(key=lambda b: b[4], reverse=True)
+        return [
+            (int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2)), float(c))
+            for x1, y1, x2, y2, c in fused_boxes
+        ]
+
     kept: List[Tuple[float, float, float, float, float]] = []
     for cand in ordered:
-        if all(_box_iou_xyxy(cand, prev) < iou_thr for prev in kept):
+        if not any(_matches(cand, prev) for prev in kept):
             kept.append(cand)
     return [(int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2)), float(c)) for x1, y1, x2, y2, c in kept]
 
@@ -211,6 +276,10 @@ class ModuleAInference:
         tiled: bool = False,
         tile_overlap: float = 0.20,
         tile_iou_thr: float = 0.45,
+        tile_conf: Optional[float] = None,
+        tile_ios_thr: float = 0.65,
+        tile_min_box_px: int = 0,
+        tile_merge_method: str = "nms",
     ) -> List[Tuple[int, int, int, int, float]]:
         height, width = img.shape[:2]
         if not tiled:
@@ -226,20 +295,32 @@ class ModuleAInference:
             return out
 
         # Batched 2x2 SAHI-style tiles + full-frame context pass
+        eff_tile_conf = float(tile_conf) if tile_conf is not None else float(conf)
+        min_pred_conf = min(float(conf), eff_tile_conf)
         tile_coords = slice_image_tiles(width, height, grid=(2, 2), overlap=tile_overlap)
         batch_imgs = [img] + [img[ty1:ty2, tx1:tx2] for tx1, ty1, tx2, ty2 in tile_coords]
         offsets = [(0, 0)] + [(tx1, ty1) for tx1, ty1, _, _ in tile_coords]
-        results = self.panel_model.predict(source=batch_imgs, imgsz=640, conf=conf, device=self.device, verbose=False)
+        results = self.panel_model.predict(source=batch_imgs, imgsz=640, conf=min_pred_conf, device=self.device, verbose=False)
         raw_boxes: List[Tuple[float, float, float, float, float]] = []
-        for res, (ox, oy) in zip(results, offsets):
+        for idx_pass, (res, (ox, oy)) in enumerate(zip(results, offsets)):
+            pass_thr = float(conf) if idx_pass == 0 else eff_tile_conf
             for box in res.boxes:
+                bconf = float(box.conf[0])
+                if bconf < pass_thr:
+                    continue
                 bx1, by1, bx2, by2 = box.xyxy[0].tolist()
                 gx1 = max(0.0, min(bx1 + ox, float(width - 1)))
                 gy1 = max(0.0, min(by1 + oy, float(height - 1)))
                 gx2 = max(gx1 + 1.0, min(bx2 + ox, float(width)))
                 gy2 = max(gy1 + 1.0, min(by2 + oy, float(height)))
-                raw_boxes.append((gx1, gy1, gx2, gy2, float(box.conf[0])))
-        return merge_tiled_boxes(raw_boxes, iou_thr=tile_iou_thr)
+                raw_boxes.append((gx1, gy1, gx2, gy2, bconf))
+        return merge_tiled_boxes(
+            raw_boxes,
+            iou_thr=tile_iou_thr,
+            ios_thr=tile_ios_thr,
+            min_box_px=tile_min_box_px,
+            method=tile_merge_method,
+        )
 
     def infer(
         self,
@@ -253,6 +334,9 @@ class ModuleAInference:
         crop_pad_ratio: float = DEFAULT_CROP_PAD_RATIO,
         tiled: bool = False,
         tile_overlap: float = 0.20,
+        tile_conf: Optional[float] = None,
+        tile_ios_thr: float = 0.65,
+        tile_merge_method: str = "nms",
         stage2_imgsz: Optional[int] = None,
         stage2_batch_size: int = DEFAULT_STAGE2_BATCH,
         calibration: Optional[Mapping[str, Any]] = None,
@@ -274,10 +358,30 @@ class ModuleAInference:
         stage2_imgsz = max(64, int(eff_imgsz))
         temperature = float(cal.get("temperature", 1.0)) if isinstance(cal, Mapping) else 1.0
         class_thresholds = dict(cal.get("class_thresholds", {})) if isinstance(cal, Mapping) else {}
+        selection_mode = str(cal.get("selection_mode", "top_conf")) if isinstance(cal, Mapping) else "top_conf"
+        rec_sahi = cal.get("recommended_sahi") if isinstance(cal, Mapping) else None
+        eff_tile_conf = tile_conf
+        eff_tile_ios = tile_ios_thr
+        eff_tile_method = tile_merge_method
+        if tiled and isinstance(rec_sahi, Mapping):
+            if eff_tile_conf is None and rec_sahi.get("tile_conf") is not None:
+                eff_tile_conf = float(rec_sahi["tile_conf"])
+            if tile_ios_thr == 0.65 and rec_sahi.get("ios_thr") is not None:
+                eff_tile_ios = float(rec_sahi["ios_thr"])
+            if tile_merge_method == "nms" and rec_sahi.get("method"):
+                eff_tile_method = str(rec_sahi["method"])
 
         img = self._read(image)
         height, width = img.shape[:2]
-        stage1_boxes = self._predict_stage1_boxes(img, conf=conf, tiled=tiled, tile_overlap=tile_overlap)
+        stage1_boxes = self._predict_stage1_boxes(
+            img,
+            conf=conf,
+            tiled=tiled,
+            tile_overlap=tile_overlap,
+            tile_conf=eff_tile_conf,
+            tile_ios_thr=eff_tile_ios,
+            tile_merge_method=eff_tile_method,
+        )
 
         # Prepare detection slots + collect crops that pass resolution gate for batched Stage-2 inference
         detections: List[Dict[str, Any]] = []
@@ -344,14 +448,33 @@ class ModuleAInference:
                         cal_c = apply_temperature_scaling(raw_c, temperature)
                         valid.append((mapped, cal_c, raw_c, detail))
                 if valid:
-                    best, cal_conf, raw_conf, detail_name = max(valid, key=lambda v: v[1])
-                    cls_thr = float(class_thresholds.get(best, condition_conf))
-                    detections[det_idx]["confidence"] = round(cal_conf, 4)
-                    detections[det_idx]["raw_condition_confidence"] = round(raw_conf, 4)
-                    detections[det_idx]["condition_detail"] = detail_name
-                    if cal_conf >= cls_thr:
-                        detections[det_idx]["condition"] = best
-                        detections[det_idx]["status"] = "Classified"
+                    if selection_mode == "threshold_ratio":
+                        passing = [
+                            (cal_c / max(1e-3, float(class_thresholds.get(m, condition_conf))), m, cal_c, raw_c, det)
+                            for m, cal_c, raw_c, det in valid
+                            if cal_c >= float(class_thresholds.get(m, condition_conf))
+                        ]
+                        if passing:
+                            _, best, cal_conf, raw_conf, detail_name = max(passing, key=lambda v: v[0])
+                            detections[det_idx]["confidence"] = round(cal_conf, 4)
+                            detections[det_idx]["raw_condition_confidence"] = round(raw_conf, 4)
+                            detections[det_idx]["condition_detail"] = detail_name
+                            detections[det_idx]["condition"] = best
+                            detections[det_idx]["status"] = "Classified"
+                        else:
+                            best, cal_conf, raw_conf, detail_name = max(valid, key=lambda v: v[1])
+                            detections[det_idx]["confidence"] = round(cal_conf, 4)
+                            detections[det_idx]["raw_condition_confidence"] = round(raw_conf, 4)
+                            detections[det_idx]["condition_detail"] = detail_name
+                    else:
+                        best, cal_conf, raw_conf, detail_name = max(valid, key=lambda v: v[1])
+                        cls_thr = float(class_thresholds.get(best, condition_conf))
+                        detections[det_idx]["confidence"] = round(cal_conf, 4)
+                        detections[det_idx]["raw_condition_confidence"] = round(raw_conf, 4)
+                        detections[det_idx]["condition_detail"] = detail_name
+                        if cal_conf >= cls_thr:
+                            detections[det_idx]["condition"] = best
+                            detections[det_idx]["status"] = "Classified"
 
         return {
             "image_id": Path(str(image_id)).stem if isinstance(image, (str, Path)) else str(image_id),
@@ -746,6 +869,7 @@ def infer_images_to_packets(images: Sequence[Path], telemetry: Sequence[Mapping[
                             mission_id: str = "REAL_001", epoch_s: float = DEFAULT_EPOCH_S,
                             engine: Optional[ModuleAInference] = None, conf: float = MODEL1_CONF,
                             condition_conf: float = CONDITION_CONF, model2_conf: float = MODEL2_CONF,
+                            tiled: bool = False, tile_conf: Optional[float] = None,
                             pre_gate_fn: Optional[Callable[[Mapping[str, Any]], bool]] = None) -> List[Dict[str, Any]]:
     """Direct inference on real image files, each paired with a telemetry pose.
     If ``pre_gate_fn`` (e.g. ``ModuleBEdge.should_capture_or_detect``) is supplied and returns False for a pose,
@@ -766,7 +890,8 @@ def infer_images_to_packets(images: Sequence[Path], telemetry: Sequence[Mapping[
                                                     image_size=sz, mission_id=mission_id, image_id=path.stem,
                                                     source="pre-gated by ModuleBEdge.should_capture_or_detect"))
             continue
-        res = engine.infer(path, image_id=path.name, conf=conf, condition_conf=condition_conf, model2_conf=model2_conf)
+        res = engine.infer(path, image_id=path.name, conf=conf, condition_conf=condition_conf,
+                           model2_conf=model2_conf, tiled=tiled, tile_conf=tile_conf)
         packets.append(build_packet(res, frame_id=fid, timestamp=pose["timestamp"], pose=pose,
                                     image_size=tuple(res["image_size"]), mission_id=mission_id,
                                     source=f"yolo26n cascade ({engine.device})", fallback_floor=conf))
@@ -777,6 +902,7 @@ def stream_to_module_b(items: Sequence[Tuple[str, Any]], poses: Sequence[Mapping
                        engine_b: Any, engine_a: Optional[ModuleAInference] = None,
                        frame_ids: Optional[Sequence[int]] = None, conf: float = MODEL1_CONF,
                        condition_conf: float = CONDITION_CONF, model2_conf: float = MODEL2_CONF,
+                       tiled: bool = False, tile_conf: Optional[float] = None,
                        pre_gate: bool = False) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Closed-loop Module A -> module_b frame stream:
     1. Optional pre-capture gate via ``engine_b.should_capture_or_detect(pose)`` before YOLO inference.
@@ -804,7 +930,8 @@ def stream_to_module_b(items: Sequence[Tuple[str, Any]], poses: Sequence[Mapping
                                           mission_id=mission_id, image_id=Path(str(name)).stem,
                                           source="pre-gated by ModuleBEdge.should_capture_or_detect")
         else:
-            res = engine_a.infer(img, image_id=name, conf=conf, condition_conf=condition_conf, model2_conf=model2_conf)
+            res = engine_a.infer(img, image_id=name, conf=conf, condition_conf=condition_conf,
+                                 model2_conf=model2_conf, tiled=tiled, tile_conf=tile_conf)
             pk = build_packet(res, frame_id=int(fid), timestamp=ts, pose=pose,
                               image_size=tuple(res["image_size"]), mission_id=mission_id,
                               source=f"yolo26n cascade ({engine_a.device})", fallback_floor=conf)
@@ -833,6 +960,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     i.add_argument("--out", required=True)
     i.add_argument("--conf", type=float, default=MODEL1_CONF)
     i.add_argument("--condition-conf", type=float, default=CONDITION_CONF)
+    i.add_argument("--tiled", action="store_true", help="enable 2x2 SAHI tiled Stage-1 detection")
+    i.add_argument("--tile-conf", type=float, default=None, help="optional higher confidence threshold for SAHI tiles")
     i.add_argument("--mission-id", default="REAL_001")
     rb = sub.add_parser("run-b", help="stream real images directly through Module A -> module_b")
     rb.add_argument("--images", nargs="+", required=True)
@@ -841,6 +970,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     rb.add_argument("--out", required=True, help="output directory for GeoJSON, geo_state, constraints, packets")
     rb.add_argument("--conf", type=float, default=MODEL1_CONF)
     rb.add_argument("--condition-conf", type=float, default=CONDITION_CONF)
+    rb.add_argument("--tiled", action="store_true", help="enable 2x2 SAHI tiled Stage-1 detection")
+    rb.add_argument("--tile-conf", type=float, default=None, help="optional higher confidence threshold for SAHI tiles")
     rb.add_argument("--pre-gate", action="store_true", help="skip YOLO when ModuleBEdge.should_capture_or_detect is False")
     args = ap.parse_args(argv)
     tel = load_telemetry(Path(args.telemetry))
@@ -854,7 +985,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.cmd == "infer":
         t0 = time.perf_counter()
         pk = infer_images_to_packets([Path(p) for p in args.images], tel, mission_id=args.mission_id,
-                                     conf=args.conf, condition_conf=args.condition_conf)
+                                     conf=args.conf, condition_conf=args.condition_conf,
+                                     tiled=args.tiled, tile_conf=args.tile_conf)
         print(f"inference: {len(pk)} image(s) in {time.perf_counter() - t0:.1f} s")
         write_jsonl(Path(args.out), pk)
         print(f"wrote {len(pk)} packets -> {args.out}")
@@ -871,7 +1003,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     poses = [pose_from_row(tel[ti]) for ti in idx]
     fids = [int(tel[ti]["Frame_Index"]) for ti in idx]
     packets, _ = stream_to_module_b(items, poses, engine_b=eng_b, frame_ids=fids, conf=args.conf,
-                                    condition_conf=args.condition_conf, pre_gate=args.pre_gate)
+                                    condition_conf=args.condition_conf, tiled=args.tiled,
+                                    tile_conf=args.tile_conf, pre_gate=args.pre_gate)
     eng_b.export_mission_constraints(out_dir / "module_b_mission_constraints.json")
     eng_b.export_geojson(out_dir / "module_b_inventory.geojson")
     eng_b.export_geo_state(out_dir / "module_b_geo_state.json")
