@@ -7,8 +7,12 @@ Streamlit reruns and page switches never drop or duplicate serial/UDP sockets.
 Features
   - Auto-detects serial/USB/UART/SiK dongle ports on Linux/Jetson & Windows.
   - Records a bounded rolling live GPS track (`deque(maxlen=1500)`).
-  - Enforces the double safety gate (`is_connected()` AND `live_commands_armed=True`)
-    for `upload_live_mission()`, `send_live_pause()`, and `send_live_rth()`.
+  - Enforces the double safety gate (`link_state == "LIVE"` AND `live_commands_armed=True`)
+    for `upload_live_mission()`, `send_live_pause()`, `send_live_rth()`,
+    `send_live_roi_location()`, `send_live_roi_none()`, `set_live_camera_mode()`,
+    and `set_live_gps_global_origin()`.
+  - Provides `build_preflight_checklist()` aggregating MAVLink, GPS/Indoor mode,
+    battery, restricted zones, and weather status into GO / CAUTION / NO-GO.
   - Zero background threads or overhead when disconnected.
 """
 
@@ -266,35 +270,105 @@ class _LiveLinkManager:
                 "last_error": last_err,
             }
 
+    def _require_live_armed_locked(self, action_label: str) -> Tuple[bool, str]:
+        if self._transport is None:
+            return False, "No live drone transport connected."
+        state, age = self._link_state_locked(self._transport)
+        if state != "LIVE":
+            return (
+                False,
+                f"{action_label} blocked: link state is {state} (heartbeat age {age}s; requires LIVE <= {LIVE_HEARTBEAT_FRESH_S:.0f}s).",
+            )
+        if not self._live_commands_armed:
+            return False, f"{action_label} blocked: live commands are not armed (Safety Override required)."
+        self._transport.live_commands_armed = True
+        return True, "ok"
+
     def send_pause(self) -> Tuple[bool, str]:
         with self._lock:
-            if self._transport is None:
-                return False, "No live drone transport connected."
-            state, age = self._link_state_locked(self._transport)
-            if state != "LIVE":
-                return False, f"Pause blocked: link state is {state} (heartbeat age {age}s; requires LIVE ≤ {LIVE_HEARTBEAT_FRESH_S:.0f}s)."
-            self._transport.live_commands_armed = self._live_commands_armed
+            ok, msg = self._require_live_armed_locked("Pause")
+            if not ok or self._transport is None:
+                return False, msg
             return self._transport.send_pause()
 
     def send_rth(self) -> Tuple[bool, str]:
         with self._lock:
-            if self._transport is None:
-                return False, "No live drone transport connected."
-            state, age = self._link_state_locked(self._transport)
-            if state != "LIVE":
-                return False, f"RTH blocked: link state is {state} (heartbeat age {age}s; requires LIVE ≤ {LIVE_HEARTBEAT_FRESH_S:.0f}s)."
-            self._transport.live_commands_armed = self._live_commands_armed
+            ok, msg = self._require_live_armed_locked("RTH")
+            if not ok or self._transport is None:
+                return False, msg
             return self._transport.send_rth()
 
     def upload_mission(self, waypoints: Sequence[Mapping[str, Any]]) -> Tuple[bool, str]:
         with self._lock:
-            if self._transport is None:
-                return False, "No live drone transport connected."
-            state, age = self._link_state_locked(self._transport)
-            if state != "LIVE":
-                return False, f"Mission upload blocked: link state is {state} (heartbeat age {age}s; requires LIVE ≤ {LIVE_HEARTBEAT_FRESH_S:.0f}s)."
-            self._transport.live_commands_armed = self._live_commands_armed
+            ok, msg = self._require_live_armed_locked("Mission upload")
+            if not ok or self._transport is None:
+                return False, msg
             return self._transport.upload_mission(waypoints)
+
+    def send_roi_location(self, lat: float, lon: float, alt_m: float = 0.0) -> Tuple[bool, str]:
+        with self._lock:
+            ok, msg = self._require_live_armed_locked("ROI location")
+            if not ok or self._transport is None:
+                return False, msg
+            try:
+                lat_f, lon_f, alt_f = float(lat), float(lon), float(alt_m)
+            except (TypeError, ValueError):
+                return False, f"Invalid ROI coordinates: ({lat}, {lon}, {alt_m})."
+            if not (
+                math.isfinite(lat_f)
+                and math.isfinite(lon_f)
+                and math.isfinite(alt_f)
+                and -90.0 <= lat_f <= 90.0
+                and -180.0 <= lon_f <= 180.0
+            ):
+                return False, f"Invalid WGS84 ROI coordinates: ({lat_f}, {lon_f})."
+            if not hasattr(self._transport, "send_roi_location"):
+                return False, "Active transport does not support ROI location commands."
+            return self._transport.send_roi_location(lat_f, lon_f, alt_f)
+
+    def send_roi_none(self) -> Tuple[bool, str]:
+        with self._lock:
+            ok, msg = self._require_live_armed_locked("Clear ROI")
+            if not ok or self._transport is None:
+                return False, msg
+            if not hasattr(self._transport, "send_roi_none"):
+                return False, "Active transport does not support Clear ROI commands."
+            return self._transport.send_roi_none()
+
+    def set_camera_mode(self, mode: str) -> Tuple[bool, str]:
+        with self._lock:
+            ok, msg = self._require_live_armed_locked("Camera mode")
+            if not ok or self._transport is None:
+                return False, msg
+            mode_u = str(mode or "").strip().upper()
+            if mode_u == "FORWARD":
+                mode_u = "FRONT"
+            if mode_u not in ("FRONT", "NADIR"):
+                return False, f"Unsupported camera mode '{mode}' (expected 'NADIR', 'FRONT', or 'FORWARD')."
+            if not hasattr(self._transport, "set_camera_mode"):
+                return False, "Active transport does not support camera mode commands."
+            return self._transport.set_camera_mode(mode_u)
+
+    def set_gps_global_origin(self, lat: float, lon: float, alt_m: float = 0.0) -> Tuple[bool, str]:
+        with self._lock:
+            ok, msg = self._require_live_armed_locked("Set GPS global origin")
+            if not ok or self._transport is None:
+                return False, msg
+            try:
+                lat_f, lon_f, alt_f = float(lat), float(lon), float(alt_m)
+            except (TypeError, ValueError):
+                return False, f"Invalid GPS origin coordinates: ({lat}, {lon}, {alt_m})."
+            if not (
+                math.isfinite(lat_f)
+                and math.isfinite(lon_f)
+                and math.isfinite(alt_f)
+                and -90.0 <= lat_f <= 90.0
+                and -180.0 <= lon_f <= 180.0
+            ):
+                return False, f"Invalid WGS84 origin coordinates: ({lat_f}, {lon_f})."
+            if not hasattr(self._transport, "set_gps_global_origin"):
+                return False, "Active transport does not support SET_GPS_GLOBAL_ORIGIN."
+            return self._transport.set_gps_global_origin(lat_f, lon_f, alt_f)
 
 
 _MANAGER = _LiveLinkManager()
@@ -360,3 +434,204 @@ def send_live_rth() -> Tuple[bool, str]:
 
 def upload_live_mission(waypoints: Sequence[Mapping[str, Any]]) -> Tuple[bool, str]:
     return _MANAGER.upload_mission(waypoints)
+
+
+def send_live_roi_location(lat: float, lon: float, alt_m: float = 0.0) -> Tuple[bool, str]:
+    return _MANAGER.send_roi_location(lat, lon, alt_m)
+
+
+def send_live_roi_none() -> Tuple[bool, str]:
+    return _MANAGER.send_roi_none()
+
+
+def set_live_camera_mode(mode: str) -> Tuple[bool, str]:
+    return _MANAGER.set_camera_mode(mode)
+
+
+def set_live_gps_global_origin(lat: float, lon: float, alt_m: float = 0.0) -> Tuple[bool, str]:
+    return _MANAGER.set_gps_global_origin(lat, lon, alt_m)
+
+
+def build_preflight_checklist(
+    live_snap: Optional[Mapping[str, Any]],
+    weather: Optional[Mapping[str, Any]] = None,
+    *,
+    restricted_ok: bool = True,
+    indoor_bench: bool = False,
+) -> Dict[str, Any]:
+    """
+    Evaluate pre-flight readiness across 5 operational gates:
+      1. MAVLink Link (LIVE / STALE / AWAITING_HEARTBEAT / OFFLINE / LINK_LOST)
+      2. GPS / Indoor Mode (3D fix vs. honest Indoor Bench Anchor 0-GPS)
+      3. Battery (< 20% FAIL, < 30% WARN, >= 30% PASS)
+      4. Restricted Zones (geofence / no-fly clearance)
+      5. Flight Weather (Open-Meteo GO / CAUTION / NO-GO / OFFLINE)
+
+    Returns:
+      {"overall": "GO"|"CAUTION"|"NO-GO", "items": [{"name", "status", "detail"}, ...]}
+    """
+    snap: Mapping[str, Any] = live_snap if isinstance(live_snap, Mapping) else {}
+    tel: Mapping[str, Any] = snap.get("telemetry") if isinstance(snap.get("telemetry"), Mapping) else {}
+    link_state = str(snap.get("link_state") or "OFFLINE").strip().upper()
+    hb_age = snap.get("heartbeat_age_s")
+
+    items: List[Dict[str, str]] = []
+
+    # 1. MAVLink Link
+    if link_state == "LIVE":
+        age_txt = f" ({float(hb_age):.1f}s age)" if hb_age is not None else ""
+        items.append({"name": "MAVLink Link", "status": "PASS", "detail": f"LIVE telemetry heartbeat{age_txt}."})
+    elif link_state == "STALE":
+        age_txt = f" ({hb_age}s age)" if hb_age is not None else ""
+        items.append({"name": "MAVLink Link", "status": "WARN", "detail": f"Telemetry heartbeat stale{age_txt}."})
+    elif link_state == "AWAITING_HEARTBEAT":
+        items.append({"name": "MAVLink Link", "status": "WARN", "detail": "Link open; awaiting autopilot heartbeat."})
+    elif link_state == "LINK_LOST":
+        age_txt = f" ({hb_age}s since last packet)" if hb_age is not None else ""
+        items.append({"name": "MAVLink Link", "status": "FAIL", "detail": f"MAVLink link lost{age_txt}."})
+    else:
+        items.append({"name": "MAVLink Link", "status": "OFFLINE", "detail": "No active drone telemetry link."})
+
+    # 2. GPS / Indoor Mode
+    has_gps = bool(snap.get("has_gps_fix", False))
+    raw_sats = tel.get("satellites_visible")
+    raw_fix = tel.get("gps_fix_type")
+    sats_i = int(raw_sats) if isinstance(raw_sats, (int, float)) and not isinstance(raw_sats, bool) else None
+    fix_i = int(raw_fix) if isinstance(raw_fix, (int, float)) and not isinstance(raw_fix, bool) else None
+
+    if indoor_bench:
+        sat_txt = f"{sats_i} sats" if sats_i is not None else "0 sats"
+        items.append(
+            {
+                "name": "GPS / Indoor Mode",
+                "status": "WARN",
+                "detail": f"Indoor bench anchor active ({sat_txt}; outdoor autonomous flight disabled).",
+            }
+        )
+    elif link_state == "OFFLINE":
+        items.append({"name": "GPS / Indoor Mode", "status": "OFFLINE", "detail": "Awaiting GPS telemetry from drone."})
+    elif not has_gps or (fix_i is not None and fix_i < 3):
+        sat_txt = f"{sats_i} sats" if sats_i is not None else "0 sats"
+        fix_txt = f"fix_type={fix_i}" if fix_i is not None else "no 3D fix"
+        items.append(
+            {
+                "name": "GPS / Indoor Mode",
+                "status": "FAIL",
+                "detail": f"No valid 3D GPS lock ({fix_txt}, {sat_txt}) — outdoor launch blocked.",
+            }
+        )
+    elif sats_i is not None and sats_i < 6:
+        items.append(
+            {
+                "name": "GPS / Indoor Mode",
+                "status": "WARN",
+                "detail": f"Weak GPS lock ({sats_i} satellites; >= 6 recommended).",
+            }
+        )
+    else:
+        sat_txt = f" ({sats_i} satellites)" if sats_i is not None else ""
+        items.append({"name": "GPS / Indoor Mode", "status": "PASS", "detail": f"3D GPS lock verified{sat_txt}."})
+
+    # 3. Battery
+    raw_batt = tel.get("battery_pct")
+    batt_f: Optional[float] = None
+    if raw_batt is not None and not isinstance(raw_batt, bool):
+        try:
+            bf = float(raw_batt)
+            if math.isfinite(bf):
+                batt_f = bf
+        except (TypeError, ValueError):
+            batt_f = None
+
+    if batt_f is None:
+        if link_state == "OFFLINE":
+            items.append({"name": "Battery", "status": "OFFLINE", "detail": "Awaiting battery telemetry."})
+        else:
+            items.append({"name": "Battery", "status": "WARN", "detail": "Battery percentage unavailable on link."})
+    elif batt_f < 20.0:
+        items.append(
+            {
+                "name": "Battery",
+                "status": "FAIL",
+                "detail": f"Battery critical at {batt_f:.0f}% (< 20% minimum).",
+            }
+        )
+    elif batt_f < 30.0:
+        items.append(
+            {
+                "name": "Battery",
+                "status": "WARN",
+                "detail": f"Battery low at {batt_f:.0f}% (< 30% recommended).",
+            }
+        )
+    else:
+        items.append({"name": "Battery", "status": "PASS", "detail": f"Battery healthy at {batt_f:.0f}%."})
+
+    # 4. Restricted Zones
+    if restricted_ok:
+        items.append({"name": "Restricted Zones", "status": "PASS", "detail": "Mission path clear of restricted zones."})
+    else:
+        items.append(
+            {
+                "name": "Restricted Zones",
+                "status": "FAIL",
+                "detail": "Flight path violates restricted / no-fly zone.",
+            }
+        )
+
+    # 5. Weather
+    wx: Mapping[str, Any] = weather if isinstance(weather, Mapping) else {}
+    wx_status = str(wx.get("status") or "OFFLINE").strip().upper()
+    wx_ok = wx.get("ok")
+    wx_reason = str(wx.get("reason") or "").strip()
+
+    if not wx or wx_status == "OFFLINE" or wx_ok is False:
+        items.append(
+            {
+                "name": "Weather",
+                "status": "OFFLINE",
+                "detail": wx_reason or "Weather feed offline (manual wind/rain check required).",
+            }
+        )
+    elif wx_status == "NO-GO":
+        items.append(
+            {
+                "name": "Weather",
+                "status": "FAIL",
+                "detail": wx_reason or "Unsafe flight weather (NO-GO).",
+            }
+        )
+    elif wx_status == "CAUTION":
+        items.append(
+            {
+                "name": "Weather",
+                "status": "WARN",
+                "detail": wx_reason or "Marginal flight weather (CAUTION).",
+            }
+        )
+    elif wx_status == "GO":
+        items.append(
+            {
+                "name": "Weather",
+                "status": "PASS",
+                "detail": wx_reason or "Flight weather nominal (GO).",
+            }
+        )
+    else:
+        items.append(
+            {
+                "name": "Weather",
+                "status": "OFFLINE",
+                "detail": wx_reason or f"Unrecognized weather status '{wx_status}' (manual check required).",
+            }
+        )
+
+    statuses = {it["status"] for it in items}
+    if "FAIL" in statuses:
+        overall = "NO-GO"
+    elif "WARN" in statuses or "OFFLINE" in statuses:
+        overall = "CAUTION"
+    else:
+        overall = "GO"
+
+    return {"overall": overall, "items": items}

@@ -67,6 +67,7 @@ from views.design_system import (
     PAGE_SETTINGS,
     inject_precision_styles,
 )
+from views.helpers import is_defect_class
 from views.state_manager import (
     build_operational_alerts,
     compute_route_distances,
@@ -75,13 +76,16 @@ from views.state_manager import (
     invalidate_health_cache,
     summarize_health,
 )
-from views.ui_components import render_global_header, render_sidebar_navigation
+from views.ui_components import (
+    render_global_header,
+    render_sidebar_navigation,
+)
 
 st.set_page_config(
     page_title="Solar Farm Mission Control",
     page_icon=":material/solar_power:",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
 inject_precision_styles()
 
@@ -196,6 +200,8 @@ if _pending_mode in (MODE_REAL, MODE_LIVE_TELEMETRY, MODE_LIVE, MODE_LEGACY):
 _pending_page = st.session_state.pop("_pending_nav_page", None)
 if _pending_page in NAV_PAGES:
     st.session_state["nav_page"] = _pending_page
+    if _pending_page != PAGE_CONTROL:
+        st.session_state["playing"] = False
 
 page, mode = render_sidebar_navigation(last_updated=last_updated, site_name=site_name)
 
@@ -417,8 +423,21 @@ st.session_state["_ctx_live_snapshot"] = live_snap
 st.session_state["_ctx_live_commands_armed"] = bool(live_snap.get("live_commands_armed", False))
 
 # --------------------------------------------------------------------------- #
-# Global Application Header (consistent across every page)
+# Single-Row Global Instrument Rail (consistent across pages)
 # --------------------------------------------------------------------------- #
+needs_review_cnt = 0
+if cat_df is not None and not cat_df.empty:
+    try:
+        _wf_reviews = MDB.get_finding_reviews(mission_id)
+    except Exception:
+        _wf_reviews = {}
+    for _row in cat_df.to_dict("records"):
+        _cid_s = str(_row.get("Catalog_ID"))
+        _is_anom = is_defect_class(_row.get("Class_Name"), _row.get("Panel_Condition"))
+        _rev_status = str((_wf_reviews.get(_cid_s) or {}).get("review_status") or "Pending review")
+        if _is_anom and _rev_status == "Pending review":
+            needs_review_cnt += 1
+
 dataset_kind = str(((summary or {}).get("dataset_kind")) or "real_pipeline")
 render_global_header(
     page=page,
@@ -433,6 +452,8 @@ render_global_header(
     playing=playing,
     last_updated=last_updated,
     dataset_kind=dataset_kind,
+    on_navigate=_navigate_cb,
+    needs_review_cnt=needs_review_cnt,
 )
 
 
@@ -514,6 +535,8 @@ elif page == PAGE_OVERVIEW:
         view_frame=view_frame,
         on_open_finding=_open_finding_cb,
         on_navigate=_navigate_cb,
+        images=images,
+        det_df=det_df,
     )
 
 elif page == PAGE_CONTROL:

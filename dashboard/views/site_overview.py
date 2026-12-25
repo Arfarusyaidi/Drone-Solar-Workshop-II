@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import html
+import json
+import math
 import re
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import pandas as pd
 import streamlit as st
@@ -11,7 +15,7 @@ import streamlit as st
 import asset_service as AS
 import geo_map_component as GMAP
 import mission_db as MDB
-import mission_planner_adapter as MPA
+import pipeline_adapter as PA
 from views.design_system import (
     PAGE_CONTROL,
     PAGE_FINDINGS,
@@ -21,7 +25,79 @@ from views.design_system import (
 )
 from views.helpers import build_map_targets, condition_label, is_defect_class
 from views.state_manager import decimate_coord_path
-from views.ui_components import empty_state, render_kpi_strip, status_badge_color
+from views.ui_components import empty_state, status_badge_color
+
+ROOT_DIR = Path(__file__).resolve().parent.parent.parent
+MODULE_D_METRICS_PATH = ROOT_DIR / "module_d" / "models" / "plant_ml_metrics.json"
+
+
+@st.cache_data(show_spinner=False, ttl=60, max_entries=2)
+def _read_module_d_metrics_json(path_str: str, mtime: float) -> Optional[Dict[str, Any]]:
+    _ = mtime
+    try:
+        raw = json.loads(Path(path_str).read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _load_module_d_risk_summary() -> Dict[str, Any]:
+    """Fast, read-only summary from module_d/models/plant_ml_metrics.json (never trains models)."""
+    if not MODULE_D_METRICS_PATH.is_file():
+        return {"available": False}
+    try:
+        mtime = MODULE_D_METRICS_PATH.stat().st_mtime
+    except OSError:
+        return {"available": False}
+    data = _read_module_d_metrics_json(str(MODULE_D_METRICS_PATH), mtime)
+    if not data:
+        return {"available": False}
+
+    clf = data.get("classifier") if isinstance(data.get("classifier"), Mapping) else {}
+    clf_metrics = clf.get("metrics") if isinstance(clf.get("metrics"), Mapping) else {}
+    reg = data.get("regressor") if isinstance(data.get("regressor"), Mapping) else {}
+    reg_metrics = reg.get("metrics") if isinstance(reg.get("metrics"), Mapping) else {}
+    anom = data.get("anomaly") if isinstance(data.get("anomaly"), Mapping) else {}
+
+    flagged_raw = anom.get("flagged_clusters")
+    flagged_clusters = [str(c) for c in flagged_raw if c] if isinstance(flagged_raw, list) else []
+
+    top_inv_raw = data.get("top_risk_inverters")
+    top_inverters: List[Dict[str, Any]] = []
+    if isinstance(top_inv_raw, list):
+        for row in top_inv_raw[:3]:
+            if isinstance(row, Mapping):
+                top_inverters.append(
+                    {
+                        "Cluster": str(row.get("Cluster") or "—"),
+                        "Inverter": str(row.get("Inverter") or "—"),
+                        "risk_pct": float(row.get("risk_pct") or 0.0),
+                    }
+                )
+
+    def _opt_float(val: Any) -> Optional[float]:
+        try:
+            return float(val) if val is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    return {
+        "available": True,
+        "trained_at": str(data.get("trained_at") or ""),
+        "clf_model": str(clf.get("best_model") or "Classifier"),
+        "clf_accuracy": _opt_float(clf_metrics.get("accuracy")),
+        "clf_f1": _opt_float(clf_metrics.get("f1")),
+        "reg_r2": _opt_float(reg_metrics.get("r2")),
+        "flagged_clusters": flagged_clusters,
+        "top_inverters": top_inverters,
+    }
+
+
+def _plan_targeted_inspection_cb(navigate_fn: Callable[[str], None]) -> None:
+    """Pre-configure targeted stop-and-scan mission state before navigating to Plan Mission."""
+    st.session_state["plan_mission_pattern"] = "stop_and_scan_targets"
+    st.session_state["plan_defects_only"] = True
+    navigate_fn(PAGE_PLAN)
 
 
 def _parse_latlon_lines(raw_text: str) -> List[List[float]]:
@@ -37,6 +113,200 @@ def _parse_latlon_lines(raw_text: str) -> List[List[float]]:
             except ValueError:
                 continue
     return pts
+
+
+def _render_array_verdict_strip(
+    *,
+    damaged_cnt: int,
+    soiled_cnt: int,
+    normal_cnt: int,
+    total_assets: int,
+    cov_pct: float,
+    review_pending_cnt: int,
+    open_wo_cnt: int,
+    drone_connected: bool,
+    source_badge: str,
+) -> None:
+    """Poster-scale PV-grid array verdict strip with crisp hairline framing and mono telemetry."""
+    is_dark = active_theme_type() == "dark"
+    bg = "#0F172A" if is_dark else "#FFFFFF"
+    border = "#334155" if is_dark else "#CBD5E1"
+    busbar = "#F59E0B" if is_dark else "#0B192C"
+    dmg_col = "#EF4444" if is_dark else "#DC2626"
+    soil_col = "#F59E0B" if is_dark else "#D97706"
+    norm_col = "#F1F5F9" if is_dark else "#0B192C"
+    sep_col = "#475569" if is_dark else "#94A3B8"
+    mono_col = "#CBD5E1" if is_dark else "#334155"
+    mono_hi = "#F8FAFC" if is_dark else "#0B192C"
+    link_col = ("#22C55E" if is_dark else "#15803D") if drone_connected else mono_hi
+    link_lbl = "LIVE" if drone_connected else "GROUND"
+    safe_badge = html.escape(str(source_badge or "N/A"))
+
+    st.html(
+        f"""
+        <div role="region" aria-label="Solar array inspection verdict summary"
+             class="sf-verdict-hero"
+             style="
+                display:flex;
+                flex-wrap:wrap;
+                align-items:center;
+                justify-content:space-between;
+                gap:12px 24px;
+                padding:12px 16px;
+                background:{bg};
+                border:1px solid {border};
+                border-left:4px solid {busbar};
+                border-radius:2px;
+                font-variant-numeric:tabular-nums;
+                font-feature-settings:'tnum' 1;
+             ">
+            <div style="
+                display:flex;
+                flex-wrap:wrap;
+                align-items:baseline;
+                gap:6px 14px;
+                font-size:clamp(26px, 2.35vw, 38px);
+                font-weight:800;
+                line-height:1.08;
+                letter-spacing:-0.025em;
+            ">
+                <span style="color:{dmg_col};">{damaged_cnt:,} DAMAGED</span>
+                <span style="color:{sep_col};font-weight:400;" aria-hidden="true">·</span>
+                <span style="color:{soil_col};">{soiled_cnt:,} SOILED</span>
+                <span style="color:{sep_col};font-weight:400;" aria-hidden="true">·</span>
+                <span style="color:{norm_col};">{normal_cnt:,} NORMAL</span>
+            </div>
+            <div class="sf-mono-strip" style="
+                font-family:'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size:12px;
+                font-weight:600;
+                line-height:1.55;
+                letter-spacing:0.02em;
+                color:{mono_col};
+                text-align:right;
+                max-width:560px;
+            ">
+                TOTAL <span style="color:{mono_hi};">{total_assets:,}</span> PANELS
+                <span style="color:{sep_col};"> · </span>
+                AOI <span style="color:{mono_hi};">{cov_pct:.1f}%</span>
+                <span style="color:{sep_col};"> · </span>
+                REVIEW PENDING <span style="color:{mono_hi};">{review_pending_cnt:,}</span>
+                <span style="color:{sep_col};"> · </span>
+                OPEN WO <span style="color:{mono_hi};">{open_wo_cnt:,}</span>
+                <span style="color:{sep_col};"> · </span>
+                LINK <span style="color:{link_col};">{link_lbl}</span>
+                <span style="color:{sep_col};"> · </span>
+                <span style="color:{mono_hi};">{safe_badge}</span>
+            </div>
+        </div>
+        """
+    )
+
+
+def _extract_panel_crop(
+    panel_row: Mapping[str, Any],
+    *,
+    det_df: Optional[pd.DataFrame],
+    images: Optional[Mapping[int, Any]],
+    view_frame: int,
+) -> Tuple[Optional[Any], Optional[str]]:
+    """Look up a selected panel's frame & pixel bbox from det_df + images and return a padded RGB crop."""
+    ff_num = pd.to_numeric(panel_row.get("First_Frame"), errors="coerce")
+    lf_num = pd.to_numeric(panel_row.get("Last_Frame"), errors="coerce")
+    target_frame = int(ff_num) if pd.notna(ff_num) else (int(lf_num) if pd.notna(lf_num) else int(view_frame))
+
+    det_row: Optional[Mapping[str, Any]] = None
+    if det_df is not None and not det_df.empty:
+        cand_ids = [s.strip() for s in str(panel_row.get("A_Panel_IDs") or "").split(",") if s.strip()]
+        has_frame_col = "Frame_Index" in det_df.columns
+        frame_series = pd.to_numeric(det_df["Frame_Index"], errors="coerce") if has_frame_col else None
+
+        subset = pd.DataFrame()
+        if cand_ids and "Target_Name" in det_df.columns:
+            id_mask = det_df["Target_Name"].astype(str).isin(cand_ids)
+            if has_frame_col and frame_series is not None:
+                subset = det_df[id_mask & (frame_series == target_frame)]
+            if subset.empty:
+                subset = det_df[id_mask]
+
+        if subset.empty and has_frame_col and frame_series is not None:
+            f_sub = det_df[frame_series == target_frame]
+            if not f_sub.empty:
+                cls_name = str(panel_row.get("Class_Name") or "").strip().lower()
+                if cls_name and "Class_Name" in f_sub.columns:
+                    c_sub = f_sub[f_sub["Class_Name"].astype(str).str.strip().str.lower() == cls_name]
+                    subset = c_sub if not c_sub.empty else f_sub
+                else:
+                    subset = f_sub
+
+        if not subset.empty:
+            if "Confidence" in subset.columns:
+                conf_s = pd.to_numeric(subset["Confidence"], errors="coerce").fillna(-1.0)
+                det_row = subset.loc[conf_s.idxmax()].to_dict()
+            else:
+                det_row = subset.iloc[0].to_dict()
+            df_num = pd.to_numeric(det_row.get("Frame_Index"), errors="coerce")
+            if pd.notna(df_num):
+                target_frame = int(df_num)
+
+    raw_img: Optional[Any] = None
+    if images:
+        if target_frame in images:
+            raw_img = images[target_frame]
+        elif str(target_frame) in images:  # type: ignore[operator]
+            raw_img = images[str(target_frame)]  # type: ignore[index]
+
+    if raw_img is None:
+        img_id = None
+        if det_row is not None and pd.notna(det_row.get("Image_ID")):
+            img_id = str(det_row["Image_ID"])
+        try:
+            active_out_dir = PA.resolve_output_dir(st.session_state.get("active_dataset_profile"))
+            raw_img, _ = AS.resolve_original_image(
+                frame_idx=target_frame,
+                image_id=img_id,
+                live_images=images or {},
+                active_out_dir=active_out_dir,
+            )
+        except Exception:
+            raw_img = None
+
+    if raw_img is None:
+        return None, None
+
+    try:
+        is_pil = hasattr(raw_img, "size") and hasattr(raw_img, "crop")
+        if is_pil:
+            img_w, img_h = int(raw_img.size[0]), int(raw_img.size[1])
+        elif hasattr(raw_img, "shape") and len(raw_img.shape) >= 2:
+            img_h, img_w = int(raw_img.shape[0]), int(raw_img.shape[1])
+        else:
+            return None, None
+
+        if img_w <= 0 or img_h <= 0:
+            return None, None
+
+        if det_row is not None:
+            x1 = pd.to_numeric(det_row.get("BBox_X1_px"), errors="coerce")
+            y1 = pd.to_numeric(det_row.get("BBox_Y1_px"), errors="coerce")
+            x2 = pd.to_numeric(det_row.get("BBox_X2_px"), errors="coerce")
+            y2 = pd.to_numeric(det_row.get("BBox_Y2_px"), errors="coerce")
+            if pd.notna(x1) and pd.notna(y1) and pd.notna(x2) and pd.notna(y2):
+                fx1, fy1, fx2, fy2 = float(x1), float(y1), float(x2), float(y2)
+                if fx2 > fx1 and fy2 > fy1:
+                    pad_x = max(12, int(round(0.18 * (fx2 - fx1))))
+                    pad_y = max(12, int(round(0.18 * (fy2 - fy1))))
+                    cx1 = max(0, int(math.floor(fx1)) - pad_x)
+                    cy1 = max(0, int(math.floor(fy1)) - pad_y)
+                    cx2 = min(img_w, int(math.ceil(fx2)) + pad_x)
+                    cy2 = min(img_h, int(math.ceil(fy2)) + pad_y)
+                    if cx2 > cx1 + 2 and cy2 > cy1 + 2:
+                        crop = raw_img.crop((cx1, cy1, cx2, cy2)) if is_pil else raw_img[cy1:cy2, cx1:cx2]
+                        return crop, f"Frame {target_frame} RGB crop ({cx2 - cx1}×{cy2 - cy1} px)"
+    except Exception:
+        return None, None
+
+    return raw_img, f"Frame {target_frame} RGB evidence"
 
 
 def render_site_overview_page(
@@ -57,12 +327,14 @@ def render_site_overview_page(
     view_frame: int,
     on_open_finding: Callable[[Any], None],
     on_navigate: Callable[[str], None],
+    images: Optional[Mapping[int, Any]] = None,
+    det_df: Optional[pd.DataFrame] = None,
 ) -> None:
+    _ = (source_label, mission_status)
     reviews = MDB.get_finding_reviews(mission_id)
     asset_blocks = MDB.list_asset_blocks(site_name=site_name)
     block_tags = AS.tag_targets_with_blocks(cat_df, asset_blocks)
     inv_info = AS.load_inverter_inventory()
-    saved_missions = MPA.list_saved_missions()
 
     # Build enriched summary statistics (strictly from real/active outputs, never fabricated)
     total_assets = len(cat_df) if cat_df is not None else 0
@@ -71,8 +343,9 @@ def render_site_overview_page(
 
     records = cat_df.to_dict("records") if (cat_df is not None and not cat_df.empty) else []
     needs_review: List[Dict[str, Any]] = []
-    confirmed_issues = 0
-    high_sev_cnt = 0
+    damaged_cnt = 0
+    soiled_cnt = 0
+    normal_cnt = 0
     open_work_orders: List[Dict[str, Any]] = []
 
     for r in records:
@@ -80,6 +353,14 @@ def render_site_overview_page(
         cid_s = str(cid)
         cond = condition_label(r)
         is_anom = is_defect_class(r.get("Class_Name"), r.get("Panel_Condition"))
+        cond_lc = cond.strip().lower()
+        if "damag" in cond_lc or "hot" in cond_lc or "crack" in cond_lc:
+            damaged_cnt += 1
+        elif "dirty" in cond_lc or "soil" in cond_lc or "dust" in cond_lc:
+            soiled_cnt += 1
+        elif cond_lc == "normal" or not is_anom:
+            normal_cnt += 1
+
         rev = reviews.get(cid_s) or {}
         rev_status = str(rev.get("review_status") or "Pending review")
         sev = str(rev.get("engineering_severity") or "Not Assessed")
@@ -98,10 +379,6 @@ def render_site_overview_page(
                 "Severity": sev,
                 "_prio": 0 if cond == "Damaged" else 1,
             })
-        if rev_status in ("Confirmed defect", "Maintenance scheduled"):
-            confirmed_issues += 1
-        if sev.startswith("P1") or sev.startswith("P2"):
-            high_sev_cnt += 1
         if wo_stat in ("Open", "Scheduled", "In Progress") or (action not in ("None", "Cleared / No Action", "") and wo_stat != "Closed"):
             open_work_orders.append({
                 "catalog_id": cid,
@@ -125,47 +402,18 @@ def render_site_overview_page(
     open_work_orders.sort(key=lambda x: (sev_rank.get(x["Severity"], 4), str(x["Target"])))
 
     # ----------------------------------------------------------------------- #
-    # 1. Engineer Action KPI Strip (5 decision-supporting metrics)
+    # 1. Poster-Scale Array Verdict Strip (focal defect verdict + mono telemetry)
     # ----------------------------------------------------------------------- #
-    render_kpi_strip(
-        [
-            {
-                "label": "Assets inspected",
-                "value": f"{total_assets:,}",
-                "delta": f"{cov_pct:.1f}% AOI covered" if cov_frac > 0 else f"{len(asset_blocks)} mapped block(s)",
-                "delta_color": "off",
-                "help": "Deduplicated solar panels cataloged by Module B and observed camera AOI coverage.",
-            },
-            {
-                "label": "Findings requiring review",
-                "value": f"{len(needs_review):,}",
-                "delta": "Triage pending" if needs_review else "Queue clear",
-                "delta_color": "inverse" if needs_review else "normal",
-                "help": "Detected damaged or soiled candidates awaiting engineer verification.",
-            },
-            {
-                "label": "Confirmed issues",
-                "value": f"{confirmed_issues:,}",
-                "delta": f"{high_sev_cnt} P1/P2 high severity" if high_sev_cnt else "Severity assessed by engineer",
-                "delta_color": "inverse" if high_sev_cnt > 0 else "off",
-                "help": "Findings verified as confirmed defects or scheduled for maintenance.",
-            },
-            {
-                "label": "Open maintenance actions",
-                "value": f"{len(open_work_orders):,}",
-                "delta": "Active work orders" if open_work_orders else "No open orders",
-                "delta_color": "inverse" if open_work_orders else "off",
-                "help": "Outstanding maintenance actions tracked in SQLite (Open / Scheduled / In Progress).",
-            },
-            {
-                "label": "Mission & drone readiness",
-                "value": mission_status,
-                "delta": f"{len(saved_missions)} saved plan(s) · {'Link OK' if drone_connected else 'Ground replay'}",
-                "delta_color": "normal" if drone_connected else "off",
-                "help": f"Active data stream: {source_badge} ({source_label}).",
-            },
-        ],
-        columns=5,
+    _render_array_verdict_strip(
+        damaged_cnt=damaged_cnt,
+        soiled_cnt=soiled_cnt,
+        normal_cnt=normal_cnt,
+        total_assets=total_assets,
+        cov_pct=cov_pct,
+        review_pending_cnt=len(needs_review),
+        open_wo_cnt=len(open_work_orders),
+        drone_connected=drone_connected,
+        source_badge=source_badge,
     )
 
     st.space("small")
@@ -254,7 +502,7 @@ def render_site_overview_page(
             "Click any solar panel on the map to inspect its evidence or assign maintenance."
         )
 
-        # Selected Asset Quick Action Card (below map)
+        # Selected Panel Inspector & Inline 1-Click Triage (below map)
         sel_id = st.session_state.get("ov_selected_catalog_id")
         if sel_id is not None and cat_df is not None and not cat_df.empty:
             hit = cat_df[cat_df["Catalog_ID"].astype(str) == str(sel_id)]
@@ -268,6 +516,18 @@ def render_site_overview_page(
                 act = str(rev.get("maintenance_action") or "None")
                 blk_grp = (block_tags.get(cid_s) or {}).get("asset_group", "Unmapped block")
                 conf_v = pd.to_numeric(tr.get("Confidence"), errors="coerce")
+                lat_v = pd.to_numeric(tr.get("Estimated_Latitude"), errors="coerce")
+                lon_v = pd.to_numeric(tr.get("Estimated_Longitude"), errors="coerce")
+                lat_f = float(lat_v) if pd.notna(lat_v) else None
+                lon_f = float(lon_v) if pd.notna(lon_v) else None
+                conf_f = float(conf_v) if pd.notna(conf_v) else None
+
+                crop_img, crop_caption = _extract_panel_crop(
+                    tr,
+                    det_df=det_df,
+                    images=images,
+                    view_frame=view_frame,
+                )
 
                 with st.container(border=True):
                     top_l, top_r = st.columns([2.1, 1.0], vertical_alignment="center")
@@ -284,16 +544,183 @@ def render_site_overview_page(
                         args=(tr["Catalog_ID"],),
                         key="ov_open_selected_finding",
                     )
-                    c1, c2, c3, c4 = st.columns(4)
-                    c1.metric("AI Confidence", f"{float(conf_v) * 100:.0f}%" if pd.notna(conf_v) else "N/A")
-                    c2.metric("Review Status", rev_st)
-                    c3.metric("Maintenance Action", act)
-                    c4.metric(
-                        "WGS84 Location",
-                        f"{float(tr['Estimated_Latitude']):.5f}, {float(tr['Estimated_Longitude']):.5f}",
-                    )
+
+                    coords_txt = f"{lat_f:.5f}, {lon_f:.5f}" if (lat_f is not None and lon_f is not None) else "N/A"
+                    conf_txt = f"{conf_f * 100:.0f}%" if conf_f is not None else "N/A"
+
+                    if crop_img is not None:
+                        ev_col, meta_col = st.columns([1.0, 2.0], gap="medium", vertical_alignment="center")
+                        with ev_col:
+                            st.image(
+                                crop_img,
+                                width="stretch",
+                                alt=f"Cropped RGB detection evidence for solar panel Asset #{cid_s} classified as {cond}",
+                            )
+                            if crop_caption:
+                                st.caption(crop_caption)
+                        with meta_col:
+                            m_r1c1, m_r1c2 = st.columns(2)
+                            m_r1c1.metric("AI Confidence", conf_txt)
+                            m_r1c2.metric("Review Status", rev_st)
+                            m_r2c1, m_r2c2 = st.columns(2)
+                            m_r2c1.metric("Maintenance Action", act)
+                            m_r2c2.metric("WGS84 Location", coords_txt)
+                    else:
+                        c1, c2, c3, c4 = st.columns(4)
+                        c1.metric("AI Confidence", conf_txt)
+                        c2.metric("Review Status", rev_st)
+                        c3.metric("Maintenance Action", act)
+                        c4.metric("WGS84 Location", coords_txt)
+
+                    st.caption("1-click quick triage (updates SQLite finding review & work order in place):")
+                    qt1, qt2, qt3 = st.columns(3, gap="small")
+                    if qt1.button(
+                        "Confirm + Wash",
+                        icon=":material/water_drop:",
+                        width="stretch",
+                        key="ov_qt_wash",
+                    ):
+                        MDB.upsert_finding_review(
+                            tr["Catalog_ID"],
+                            "Confirmed defect",
+                            mission_id=mission_id,
+                            notes=str(rev.get("notes") or ""),
+                            engineering_severity="P3 — Medium (Soiling / Output Loss)",
+                            maintenance_action="Dispatch Wash Crew",
+                            work_order_status="Open",
+                            assigned_to=str(rev.get("assigned_to") or ""),
+                            due_date=str(rev.get("due_date") or ""),
+                            target_lat=lat_f,
+                            target_lon=lon_f,
+                            condition_label=cond,
+                            ai_confidence=conf_f,
+                        )
+                        st.toast(f"Asset #{cid_s} confirmed — Wash Crew work order opened (P3).")
+                        st.rerun()
+
+                    if qt2.button(
+                        "Confirm + Replace",
+                        icon=":material/build:",
+                        width="stretch",
+                        key="ov_qt_replace",
+                    ):
+                        MDB.upsert_finding_review(
+                            tr["Catalog_ID"],
+                            "Confirmed defect",
+                            mission_id=mission_id,
+                            notes=str(rev.get("notes") or ""),
+                            engineering_severity="P2 — High (Damaged Module)",
+                            maintenance_action="Module Replacement",
+                            work_order_status="Open",
+                            assigned_to=str(rev.get("assigned_to") or ""),
+                            due_date=str(rev.get("due_date") or ""),
+                            target_lat=lat_f,
+                            target_lon=lon_f,
+                            condition_label=cond,
+                            ai_confidence=conf_f,
+                        )
+                        st.toast(f"Asset #{cid_s} confirmed — Module Replacement work order opened (P2).")
+                        st.rerun()
+
+                    if qt3.button(
+                        "Clear",
+                        icon=":material/check_circle:",
+                        width="stretch",
+                        key="ov_qt_clear",
+                    ):
+                        MDB.upsert_finding_review(
+                            tr["Catalog_ID"],
+                            "Cleared / false positive",
+                            mission_id=mission_id,
+                            notes=str(rev.get("notes") or ""),
+                            maintenance_action="Cleared / No Action",
+                            work_order_status="Closed",
+                            assigned_to=str(rev.get("assigned_to") or ""),
+                            due_date=str(rev.get("due_date") or ""),
+                            target_lat=lat_f,
+                            target_lon=lon_f,
+                            condition_label=cond,
+                            ai_confidence=conf_f,
+                        )
+                        st.toast(f"Asset #{cid_s} marked cleared / false positive.")
+                        st.rerun()
+        elif cat_df is not None and not cat_df.empty:
+            top_cid = needs_review[0]["catalog_id"] if needs_review else cat_df.iloc[0]["Catalog_ID"]
+            top_lbl = (
+                f"Inspect top priority panel ({needs_review[0]['Target']} · {needs_review[0]['Condition']})"
+                if needs_review
+                else f"Inspect panel #{top_cid}"
+            )
+            with st.container(border=True):
+                q_l, q_r = st.columns([1.8, 1.2], vertical_alignment="center")
+                q_l.markdown(
+                    "**:material/touch_app: Inline panel inspector** — Click any panel on the map or select from the queue for RGB crop evidence and 1-click triage."
+                )
+                if q_r.button(
+                    top_lbl,
+                    icon=":material/center_focus_strong:",
+                    width="stretch",
+                    key="ov_quick_select_top_btn",
+                ):
+                    st.session_state["ov_selected_catalog_id"] = top_cid
+                    st.rerun()
 
     with col_queue:
+        # Module D Inverter Risk & Yield Alert Card (read-only cached JSON summary)
+        mod_d_risk = _load_module_d_risk_summary()
+        with st.container(border=True):
+            st.markdown("**:material/bolt: Module D Inverter Risk & Yield Alert**")
+            if mod_d_risk.get("available"):
+                flagged = mod_d_risk.get("flagged_clusters") or []
+                if flagged:
+                    st.badge(
+                        f"{len(flagged)} anomaly cluster(s) flagged",
+                        icon=":material/warning:",
+                        color="red",
+                    )
+                    st.markdown(
+                        "Flagged clusters: " + " · ".join(f"`{c}`" for c in flagged)
+                    )
+                else:
+                    st.badge("No anomaly clusters flagged", icon=":material/verified:", color="green")
+
+                acc = mod_d_risk.get("clf_accuracy")
+                f1 = mod_d_risk.get("clf_f1")
+                reg_r2 = mod_d_risk.get("reg_r2")
+                mc_acc, mc_f1 = st.columns(2)
+                mc_acc.metric(
+                    "Risk accuracy",
+                    f"{acc * 100:.1f}%" if acc is not None else "N/A",
+                )
+                mc_f1.metric(
+                    "Risk F1 score",
+                    f"{f1:.2f}" if f1 is not None else "N/A",
+                )
+
+                top_invs = mod_d_risk.get("top_inverters") or []
+                top_inv_txt = ""
+                if top_invs:
+                    t0 = top_invs[0]
+                    top_inv_txt = f"Top risk: `{t0['Inverter']}` ({t0['Cluster']}, {t0['risk_pct']:.1f}%) · "
+                r2_txt = f"Yield R²: `{reg_r2:.2f}`" if reg_r2 is not None else ""
+                st.caption(f"{top_inv_txt}{mod_d_risk.get('clf_model', 'ML')}{' · ' if r2_txt else ''}{r2_txt}")
+            else:
+                st.badge("Metrics unavailable", icon=":material/info:", color="gray")
+                st.caption(
+                    "Module D ML metrics JSON not found (`module_d/models/plant_ml_metrics.json`). "
+                    "You can still launch a targeted stop-and-scan inspection plan."
+                )
+
+            st.button(
+                "Plan Targeted Inspection",
+                type="primary",
+                icon=":material/my_location:",
+                width="stretch",
+                on_click=_plan_targeted_inspection_cb,
+                args=(on_navigate,),
+                key="ov_plan_targeted_btn",
+            )
+
         with st.container(border=True):
             st.markdown("**:material/assignment_late: Engineer Action Queue**")
             tab_rev, tab_wo = st.tabs(
@@ -325,8 +752,17 @@ def render_site_overview_page(
                             ),
                             key="ov_queue_pick",
                         )
-                        st.button(
-                            "Review evidence & set severity",
+                        qb1, qb2 = st.columns(2, gap="small")
+                        if qb1.button(
+                            "Inspect inline",
+                            icon=":material/center_focus_strong:",
+                            width="stretch",
+                            key="ov_queue_inspect_btn",
+                        ):
+                            st.session_state["ov_selected_catalog_id"] = needs_review[pick_i]["catalog_id"]
+                            st.rerun()
+                        qb2.button(
+                            "Full review",
                             type="primary",
                             icon=":material/fact_check:",
                             width="stretch",

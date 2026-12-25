@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import signal
 import sys
 import threading
@@ -84,6 +85,247 @@ def _resolve_weights(explicit: Optional[str], default_pt: Path) -> Path:
 # --------------------------------------------------------------------------- #
 # Main Headless Loop
 # --------------------------------------------------------------------------- #
+LIVE_FRAME_FILENAME = "latest_frame.jpg"
+LIVE_DETECTIONS_FILENAME = "latest_detections.json"
+_COUNT_KEYS: Tuple[str, ...] = ("Normal", "Dirty or soiled", "Damaged", "Uncertain")
+_CONDITION_PRECEDENCE: Tuple[str, ...] = ("Damaged", "Dirty or soiled", "Normal")
+
+
+def _atomic_write_bytes(dest: Path, data: bytes) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, dest)
+
+
+def _normalize_preview_result(
+    result: Mapping[str, Any],
+    *,
+    vision_mode: str,
+) -> Tuple[List[Dict[str, Any]], Dict[str, int], Optional[str], str]:
+    raw_dets = list(result.get("detections") or [])
+    norm_dets: List[Dict[str, Any]] = []
+    computed_counts: Dict[str, int] = {k: 0 for k in _COUNT_KEYS}
+
+    for det in raw_dets:
+        if not isinstance(det, Mapping):
+            continue
+        bbox = det.get("bbox_xyxy") if "bbox_xyxy" in det else det.get("bounding_box")
+        bbox_list = [int(round(float(v))) for v in bbox] if isinstance(bbox, (list, tuple)) and len(bbox) == 4 else [0, 0, 0, 0]
+        cond = det.get("panel_condition") if "panel_condition" in det else det.get("condition")
+        raw_cls = det.get("raw_class") if "raw_class" in det else det.get("condition_detail")
+        conf_val = float(det.get("confidence", 0.0))
+        cal_conf = float(det.get("calibrated_confidence", conf_val))
+
+        if cond in ("Normal", "Dirty or soiled", "Damaged"):
+            computed_counts[str(cond)] += 1
+        else:
+            computed_counts["Uncertain"] += 1
+
+        entry: Dict[str, Any] = {
+            "bbox_xyxy": bbox_list,
+            "raw_class": raw_cls,
+            "panel_condition": cond,
+            "confidence": round(conf_val, 4),
+            "calibrated_confidence": round(cal_conf, 4),
+        }
+        if "panel_id" in det:
+            entry["panel_id"] = det["panel_id"]
+        if "model1_confidence" in det:
+            entry["model1_confidence"] = det["model1_confidence"]
+        norm_dets.append(entry)
+
+    raw_counts = result.get("counts")
+    if isinstance(raw_counts, Mapping):
+        counts = {k: int(raw_counts.get(k, 0)) for k in _COUNT_KEYS}
+    else:
+        counts = computed_counts
+
+    if "frame_condition" in result:
+        frame_cond = result.get("frame_condition")
+    else:
+        frame_cond = None
+        for cand in _CONDITION_PRECEDENCE:
+            if counts.get(cand, 0) > 0:
+                frame_cond = cand
+                break
+
+    eff_mode = str(result.get("vision_mode") or vision_mode)
+    return norm_dets, counts, frame_cond, eff_mode
+
+
+def _annotate_preview_bgr(
+    bgr_image: Any,
+    result: Mapping[str, Any],
+    *,
+    mode_badge: Optional[str] = None,
+    fps: Optional[float] = None,
+    max_width: int = 960,
+) -> Any:
+    annotate_fn = getattr(mod_a, "annotate_detections_bgr", None)
+    if callable(annotate_fn):
+        return annotate_fn(
+            bgr_image,
+            result,
+            mode_badge=mode_badge,
+            fps=fps,
+            max_width=max_width,
+        )
+    import cv2
+
+    canvas = bgr_image.copy()
+    h, w = canvas.shape[:2]
+    scale = 1.0
+    if max_width > 0 and w > max_width:
+        scale = float(max_width) / float(w)
+        new_w = int(max_width)
+        new_h = max(1, int(round(h * scale)))
+        canvas = cv2.resize(canvas, (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+    color_map = {
+        "Normal": (246, 130, 59),           # #3B82F6 (BGR)
+        "Dirty or soiled": (11, 158, 245),  # #F59E0B (BGR)
+        "Damaged": (68, 68, 239),           # #EF4444 (BGR)
+        "Uncertain": (247, 85, 168),        # #A855F7 (BGR)
+    }
+    for det in result.get("detections") or []:
+        if not isinstance(det, Mapping):
+            continue
+        bbox = det.get("bbox_xyxy") if "bbox_xyxy" in det else det.get("bounding_box")
+        if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+            continue
+        x1, y1, x2, y2 = [int(round(float(v) * scale)) for v in bbox]
+        cond = det.get("panel_condition") if "panel_condition" in det else det.get("condition")
+        label_cond = cond if cond in color_map else "Uncertain"
+        color = color_map[label_cond]
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
+        conf_val = float(det.get("calibrated_confidence", det.get("confidence", 0.0)))
+        cv2.putText(
+            canvas,
+            f"{label_cond} {conf_val:.2f}",
+            (x1, max(18, y1 - 6)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            color,
+            1,
+            cv2.LINE_AA,
+        )
+
+    banner_parts = [p for p in (mode_badge, f"{fps:.1f} FPS" if fps is not None else None) if p]
+    if banner_parts:
+        cv2.rectangle(canvas, (0, 0), (canvas.shape[1], 28), (15, 23, 42), -1)
+        cv2.putText(
+            canvas,
+            " | ".join(banner_parts),
+            (10, 20),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (248, 250, 252),
+            1,
+            cv2.LINE_AA,
+        )
+    return canvas
+
+
+def write_live_preview(
+    out_dir: Path,
+    bgr_image: Any,
+    result: Mapping[str, Any],
+    *,
+    frame_id: int,
+    image_id: str,
+    timestamp: float,
+    vision_mode: str,
+    fps: float,
+    source: str,
+    max_width: int = 960,
+    jpeg_quality: int = 85,
+) -> Dict[str, Any]:
+    import cv2
+
+    norm_dets, counts, frame_cond, eff_mode = _normalize_preview_result(result, vision_mode=vision_mode)
+    badge = "DIRECT STAGE-2" if "direct_stage2" in eff_mode else "CASCADE 2-STAGE"
+    annotated = _annotate_preview_bgr(
+        bgr_image,
+        result,
+        mode_badge=badge,
+        fps=fps,
+        max_width=max(64, int(max_width)),
+    )
+    ok, enc = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), int(jpeg_quality)])
+    if not ok:
+        raise RuntimeError("Failed to encode annotated preview JPEG")
+
+    payload: Dict[str, Any] = {
+        "timestamp": round(float(timestamp), 3),
+        "frame_id": int(frame_id),
+        "image_id": str(image_id),
+        "vision_mode": eff_mode,
+        "fps": round(float(fps), 2),
+        "counts": counts,
+        "frame_condition": frame_cond,
+        "detections": norm_dets,
+        "source": str(source),
+    }
+    _atomic_write_bytes(out_dir / LIVE_FRAME_FILENAME, enc.tobytes())
+    _atomic_write_bytes(
+        out_dir / LIVE_DETECTIONS_FILENAME,
+        json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+    )
+    return payload
+
+
+def _to_packet_result(result: Mapping[str, Any], frame_size: Tuple[int, int]) -> Dict[str, Any]:
+    """Adapt direct_stage2 results to the detection keys expected by mod_a.build_packet()."""
+    raw_dets = list(result.get("detections") or [])
+    if not raw_dets or all(isinstance(d, Mapping) and "bounding_box" in d for d in raw_dets):
+        return dict(result)
+    adapted: List[Dict[str, Any]] = []
+    for i, det in enumerate(raw_dets):
+        if not isinstance(det, Mapping):
+            continue
+        bbox = det.get("bounding_box") if "bounding_box" in det else det.get("bbox_xyxy", [0, 0, 0, 0])
+        cond = det.get("condition") if "condition" in det else det.get("panel_condition")
+        if cond == "Uncertain":
+            cond = None
+        cal_conf = float(det.get("calibrated_confidence", det.get("confidence", 0.0)))
+        adapted.append({
+            "panel_id": det.get("panel_id") or f"P{i + 1:03d}",
+            "condition": cond,
+            "status": "Classified" if cond is not None else "Uncertain",
+            "confidence": round(cal_conf, 4),
+            "bounding_box": [int(round(float(v))) for v in bbox],
+            "model1_confidence": det.get("model1_confidence"),
+            "condition_detail": det.get("condition_detail") or det.get("raw_class"),
+        })
+    return {
+        "image_id": result.get("image_id", "frame"),
+        "image_size": list(result.get("image_size") or frame_size),
+        "detections": adapted,
+        "thresholds": result.get("thresholds"),
+    }
+
+
+def _run_frame_inference(
+    eng_a: Any,
+    bgr: Any,
+    *,
+    image_id: str,
+    vision_mode: str,
+    conf: float,
+    condition_conf: float,
+) -> Dict[str, Any]:
+    if vision_mode == "direct_stage2":
+        infer_direct = getattr(eng_a, "infer_direct_stage2", None)
+        if not callable(infer_direct):
+            raise RuntimeError(
+                "ModuleAInference.infer_direct_stage2 is not available; "
+                "use --vision-mode cascade or update module_a/module_a_pipeline.py"
+            )
+        return infer_direct(bgr, image_id=image_id, condition_conf=condition_conf)
+    return eng_a.infer(bgr, image_id=image_id, conf=conf, condition_conf=condition_conf)
+
+
 def _open_capture(camera_arg: Optional[str], video_arg: Optional[str]):
     import cv2
     if video_arg:
@@ -101,7 +343,70 @@ def _open_capture(camera_arg: Optional[str], video_arg: Optional[str]):
     return cap
 
 
-def run_edge(args: argparse.Namespace) -> int:
+def _open_frame_source(args: argparse.Namespace, capture: Optional[Any] = None):
+    img_files: List[Path] = []
+    cap = capture
+    if cap is not None:
+        ok, first_frame = cap.read()
+        if not ok or first_frame is None:
+            raise RuntimeError("Could not read initial frame from injected capture")
+        frame_size = (int(first_frame.shape[1]), int(first_frame.shape[0]))
+        return img_files, cap, first_frame, frame_size
+
+    if args.images_dir:
+        exts = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
+        img_files = sorted(
+            [p for p in Path(args.images_dir).iterdir() if p.suffix.lower() in exts],
+            key=lambda p: mod_a._natural_key(p.name),
+        )
+        if not img_files:
+            raise RuntimeError(f"No images found in {args.images_dir}")
+        import cv2
+        first_frame = cv2.imread(str(img_files[0]))
+        if first_frame is None:
+            raise RuntimeError(f"Could not read first image: {img_files[0]}")
+        frame_size = (int(first_frame.shape[1]), int(first_frame.shape[0]))
+        return img_files, None, first_frame, frame_size
+
+    cap = _open_capture(args.camera, args.video)
+    ok, first_frame = cap.read()
+    if not ok or first_frame is None:
+        raise RuntimeError("Could not read initial frame from camera/video")
+    frame_size = (int(first_frame.shape[1]), int(first_frame.shape[0]))
+    return img_files, cap, first_frame, frame_size
+
+
+def _register_stop_signals(stop_flag: threading.Event) -> Dict[int, Any]:
+    prev: Dict[int, Any] = {}
+    if threading.current_thread() is not threading.main_thread():
+        return prev
+
+    def _on_signal(signum, _frame):
+        print(f"\n[Edge] Received signal {signum}; stopping cleanly...")
+        stop_flag.set()
+
+    for sig_name in ("SIGINT", "SIGTERM"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            prev[int(sig)] = signal.getsignal(sig)
+            signal.signal(sig, _on_signal)
+    return prev
+
+
+def _restore_signals(prev: Mapping[int, Any]) -> None:
+    if not prev or threading.current_thread() is not threading.main_thread():
+        return
+    for sig_num, handler in prev.items():
+        signal.signal(sig_num, handler)
+
+
+def run_edge(
+    args: argparse.Namespace,
+    *,
+    engine_a: Optional[Any] = None,
+    capture: Optional[Any] = None,
+    telemetry_source: Optional[Any] = None,
+) -> int:
     panel_w = _resolve_weights(args.panel_weights, mod_a.PANEL_WEIGHTS)
     defect_w = _resolve_weights(args.defect_weights, mod_a.DEFECT_WEIGHTS)
     if args.export_tensorrt:
@@ -110,6 +415,100 @@ def run_edge(args: argparse.Namespace) -> int:
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
+    vision_mode = str(getattr(args, "vision_mode", "cascade"))
+    save_preview = bool(getattr(args, "save_preview", False))
+    preview_max_width = int(getattr(args, "preview_max_width", 960))
+    indoor_preview = bool(getattr(args, "indoor_preview", False))
+
+    # Load Module A engine (.engine TensorRT or .pt PyTorch; auto CUDA/CPU) unless injected
+    if engine_a is not None:
+        eng_a = engine_a
+    else:
+        t_load = time.perf_counter()
+        eng_a = mod_a.ModuleAInference(panel_weights=panel_w, defect_weights=defect_w, device=args.device)
+        print(f"[Module A] Loaded {panel_w.name} + {defect_w.name} on {eng_a.device} in {time.perf_counter() - t_load:.2f}s")
+
+    # Indoor 0-GPS preview bypass: never touches GPS/mission/Module B or writes GeoJSON
+    if indoor_preview:
+        img_files, cap, first_frame, frame_size = _open_frame_source(args, capture=capture)
+        stop_flag = threading.Event()
+        prev_signals = _register_stop_signals(stop_flag)
+        min_period = 1.0 / max(args.fps, 0.05)
+        frame_id = 0
+        dev_name = getattr(eng_a, "device", "unknown")
+        source_label = f"jetson_edge_runner (indoor_preview, 0-GPS, {dev_name})"
+        print(
+            f"[Indoor Preview] 0-GPS bypass active | size={frame_size} | "
+            f"vision_mode={vision_mode} | out={out_dir}"
+        )
+        try:
+            while not stop_flag.is_set():
+                if args.max_frames and frame_id >= args.max_frames:
+                    break
+                t_loop = time.perf_counter()
+
+                if img_files:
+                    if frame_id >= len(img_files):
+                        break
+                    import cv2
+                    name = img_files[frame_id].name
+                    bgr = first_frame if frame_id == 0 else cv2.imread(str(img_files[frame_id]))
+                    if bgr is None:
+                        frame_id += 1
+                        continue
+                else:
+                    name = f"frame_{frame_id:06d}"
+                    if frame_id == 0:
+                        bgr = first_frame
+                    else:
+                        assert cap is not None
+                        ok, bgr = cap.read()
+                        if not ok or bgr is None:
+                            break
+
+                res = _run_frame_inference(
+                    eng_a,
+                    bgr,
+                    image_id=name,
+                    vision_mode=vision_mode,
+                    conf=args.conf,
+                    condition_conf=args.condition_conf,
+                )
+                elapsed_s = max(1e-4, time.perf_counter() - t_loop)
+                fps_est = 1.0 / elapsed_s
+
+                if save_preview or indoor_preview:
+                    preview_payload = write_live_preview(
+                        out_dir,
+                        bgr,
+                        res,
+                        frame_id=frame_id,
+                        image_id=name,
+                        timestamp=time.time(),
+                        vision_mode=vision_mode,
+                        fps=fps_est,
+                        source=source_label,
+                        max_width=preview_max_width,
+                    )
+                    print(
+                        f"  [indoor {frame_id:>4}] {name:<18} mode={preview_payload['vision_mode']} "
+                        f"dets={len(preview_payload['detections']):>2} cond={preview_payload['frame_condition']} "
+                        f"[{elapsed_s * 1000.0:.1f} ms]"
+                    )
+
+                frame_id += 1
+                sleep_s = min_period - (time.perf_counter() - t_loop)
+                if sleep_s > 0 and not img_files:
+                    time.sleep(sleep_s)
+        finally:
+            _restore_signals(prev_signals)
+            if cap is not None:
+                cap.release()
+            if telemetry_source is not None and hasattr(telemetry_source, "close"):
+                telemetry_source.close()
+        print(f"[Indoor Preview] Finished {frame_id} frame(s) -> {out_dir} (preview-only; zero Module B writes)")
+        return 0
+
     mission_raw = json.loads(Path(args.mission).read_text(encoding="utf-8"))
 
     # Optional hardware profile override (--profile HOLYBRO_X500_SIYI_A8, DJI_M3E, etc.)
@@ -132,10 +531,12 @@ def run_edge(args: argparse.Namespace) -> int:
             f"gimbal_yaw_abs={gimbal_yaw_abs}"
         )
 
-    # Telemetry source: live MAVLink, HTTP/JSON companion, or recorded CSV
-    mav_src: Optional[dhal.DroneTransport] = None
+    # Telemetry source: injected, live MAVLink, HTTP/JSON companion, or recorded CSV
+    mav_src: Optional[Any] = telemetry_source
     csv_tel: List[Dict[str, float]] = []
-    if args.mavlink:
+    if mav_src is not None:
+        pass
+    elif args.mavlink:
         print(f"[Telemetry] Connecting MAVLink: {args.mavlink} (baud={args.baud})")
         mav_src = MavlinkTelemetrySource(args.mavlink, baud=args.baud)
     elif args.http_telemetry:
@@ -145,31 +546,8 @@ def run_edge(args: argparse.Namespace) -> int:
         csv_tel = mod_a.load_telemetry(Path(args.telemetry))
         print(f"[Telemetry] Loaded {len(csv_tel)} recorded rows from {args.telemetry}")
 
-    # Load Module A engine (.engine TensorRT or .pt PyTorch; auto CUDA/CPU)
-    t_load = time.perf_counter()
-    eng_a = mod_a.ModuleAInference(panel_weights=panel_w, defect_weights=defect_w, device=args.device)
-    print(f"[Module A] Loaded {panel_w.name} + {defect_w.name} on {eng_a.device} in {time.perf_counter() - t_load:.2f}s")
-
     # Prepare frame source (folder of images OR OpenCV camera/video)
-    img_files: List[Path] = []
-    cap = None
-    if args.images_dir:
-        exts = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
-        img_files = sorted([p for p in Path(args.images_dir).iterdir() if p.suffix.lower() in exts],
-                           key=lambda p: mod_a._natural_key(p.name))
-        if not img_files:
-            raise RuntimeError(f"No images found in {args.images_dir}")
-        import cv2
-        first_frame = cv2.imread(str(img_files[0]))
-        if first_frame is None:
-            raise RuntimeError(f"Could not read first image: {img_files[0]}")
-        frame_size = (int(first_frame.shape[1]), int(first_frame.shape[0]))
-    else:
-        cap = _open_capture(args.camera, args.video)
-        ok, first_frame = cap.read()
-        if not ok or first_frame is None:
-            raise RuntimeError("Could not read initial frame from camera/video")
-        frame_size = (int(first_frame.shape[1]), int(first_frame.shape[0]))
+    img_files, cap, first_frame, frame_size = _open_frame_source(args, capture=capture)
 
     # Align mission camera dimensions to actual sensor stream resolution
     mission = rcp.merge_mission(mission_raw, mission_raw, image_size=frame_size, lock_square_pixels=True)
@@ -186,14 +564,7 @@ def run_edge(args: argparse.Namespace) -> int:
     print(f"[Module B] Initialized mission={eng_b.mission['mission_id']} size={frame_size} tracker={tracker_note['mode']} (min_hits={cfg.min_hits})")
 
     stop_flag = threading.Event()
-
-    def _on_signal(signum, _frame):
-        print(f"\n[Edge] Received signal {signum}; finalizing inventory and exporting outputs...")
-        stop_flag.set()
-
-    signal.signal(signal.SIGINT, _on_signal)
-    if hasattr(signal, "SIGTERM"):
-        signal.signal(signal.SIGTERM, _on_signal)
+    prev_signals = _register_stop_signals(stop_flag)
 
     packets: List[Dict[str, Any]] = []
     poses_used: List[Dict[str, float]] = []
@@ -201,6 +572,7 @@ def run_edge(args: argparse.Namespace) -> int:
     min_period = 1.0 / max(args.fps, 0.05)
     frame_id = 0
     last_ts = 0.0
+    dev_name = getattr(eng_a, "device", "unknown")
 
     try:
         while not stop_flag.is_set():
@@ -242,6 +614,7 @@ def run_edge(args: argparse.Namespace) -> int:
             last_ts = float(pose["timestamp"])
 
             # Closed-loop Module B pre-capture gate -> Module A cascade -> Module B ingest
+            res: Optional[Dict[str, Any]] = None
             if args.pre_gate and not eng_b.should_capture_or_detect(pose):
                 pk = mod_a.build_unprocessed_packet(
                     frame_id=frame_id, timestamp=last_ts, pose=pose, image_size=frame_size,
@@ -249,11 +622,34 @@ def run_edge(args: argparse.Namespace) -> int:
                     source="pre-gated by ModuleBEdge.should_capture_or_detect",
                 )
             else:
-                res = eng_a.infer(bgr, image_id=name, conf=args.conf, condition_conf=args.condition_conf)
+                res = _run_frame_inference(
+                    eng_a,
+                    bgr,
+                    image_id=name,
+                    vision_mode=vision_mode,
+                    conf=args.conf,
+                    condition_conf=args.condition_conf,
+                )
+                pkt_res = _to_packet_result(res, frame_size)
                 pk = mod_a.build_packet(
-                    res, frame_id=frame_id, timestamp=last_ts, pose=pose, image_size=tuple(res["image_size"]),
-                    mission_id=eng_b.mission["mission_id"], source=f"jetson edge ({eng_a.device})",
+                    pkt_res, frame_id=frame_id, timestamp=last_ts, pose=pose, image_size=tuple(pkt_res.get("image_size", frame_size)),
+                    mission_id=eng_b.mission["mission_id"], source=f"jetson edge ({dev_name})",
                     fallback_floor=args.conf,
+                )
+
+            if save_preview and res is not None:
+                elapsed_s = max(1e-4, time.perf_counter() - t_loop)
+                write_live_preview(
+                    out_dir,
+                    bgr,
+                    res,
+                    frame_id=frame_id,
+                    image_id=name,
+                    timestamp=last_ts,
+                    vision_mode=vision_mode,
+                    fps=1.0 / elapsed_s,
+                    source=f"jetson_edge_runner (flight, {dev_name})",
+                    max_width=preview_max_width,
                 )
 
             ing = eng_b.ingest_packet(pk)
@@ -275,14 +671,15 @@ def run_edge(args: argparse.Namespace) -> int:
             if sleep_s > 0 and not img_files:
                 time.sleep(sleep_s)
     finally:
+        _restore_signals(prev_signals)
         if cap is not None:
             cap.release()
-        if mav_src is not None:
+        if mav_src is not None and hasattr(mav_src, "close"):
             mav_src.close()
 
     eng_b.finalize_inventory()
     notes = {
-        "module_a_source": f"jetson_edge_runner ({eng_a.device}, {panel_w.name} -> {defect_w.name})",
+        "module_a_source": f"jetson_edge_runner ({dev_name}, {panel_w.name} -> {defect_w.name})",
         "image_size": list(frame_size),
         "image_size_source": "read from onboard camera/stream",
         "telemetry_source": args.mavlink or str(args.telemetry),
@@ -323,6 +720,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--gimbal-yaw-abs", action="store_true", help="Treat gimbal yaw as world-frame compass bearing")
     ap.add_argument("--checkpoint-every", type=int, default=100, help="Write atomic Module B checkpoint every N frames (0=off)")
     ap.add_argument("--export-every", type=int, default=25, help="Export GeoJSON/geo_state snapshot every N frames (0=end only)")
+    ap.add_argument("--save-preview", action="store_true", help="Write atomic latest_frame.jpg and latest_detections.json to --out")
+    ap.add_argument("--preview-max-width", type=int, default=960, help="Max width in pixels for latest_frame.jpg preview (default: 960)")
+    ap.add_argument("--vision-mode", choices=("cascade", "direct_stage2"), default="cascade", help="Inference mode: 2-stage cascade or direct Stage-2 close-up (default: cascade)")
+    ap.add_argument("--indoor-preview", action="store_true", help="0-GPS indoor exhibition preview mode: writes ONLY latest_frame.jpg + latest_detections.json, never Module B GeoJSON")
     return ap
 
 

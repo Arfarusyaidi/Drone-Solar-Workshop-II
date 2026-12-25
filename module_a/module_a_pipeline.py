@@ -42,7 +42,10 @@ import re
 import sys
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+
+if TYPE_CHECKING:
+    import numpy as np
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -82,6 +85,14 @@ B_CLASS: Dict[Optional[str], Tuple[int, str]] = {
     "Dirty or soiled": (1, "dirty"),
     "Damaged": (2, "damaged"),
     None: (0, "solar_panel"),          # Uncertain: still a detected panel, condition kept in metadata
+}
+
+# Daylight-readable BGR colors for live vision HUD and bounding boxes
+CONDITION_COLORS_BGR: Dict[str, Tuple[int, int, int]] = {
+    "Normal": (246, 130, 59),           # #3B82F6
+    "Dirty or soiled": (11, 158, 245),  # #F59E0B
+    "Damaged": (68, 68, 239),           # #EF4444
+    "Uncertain": (247, 85, 168),        # #A855F7
 }
 
 
@@ -495,6 +506,301 @@ class ModuleAInference:
                 "stage2_imgsz": stage2_imgsz,
             },
         }
+
+    def infer_direct_stage2(
+        self,
+        image: Any,
+        *,
+        image_id: Optional[str] = None,
+        model2_conf: float = MODEL2_CONF,
+        condition_conf: float = CONDITION_CONF,
+        calibration: Optional[Mapping[str, Any]] = None,
+        stage2_imgsz: Optional[int] = None,
+        emit_uncertain: bool = False,
+    ) -> Dict[str, Any]:
+        """Run Stage-2 defect/condition detector directly on a close-up frame (bypassing Stage-1).
+
+        Applies post-hoc temperature scaling & per-class thresholds, excludes ``Snow`` per
+        ``CONDITION_MAPPING``, suppresses ``Non Defective`` ("Normal") boxes whose bbox contains
+        the center of any surviving defect box ("Dirty or soiled" or "Damaged"), and computes
+        ``frame_condition`` using severity precedence: Damaged > Dirty or soiled > Normal > None.
+        """
+        condition_conf = float(max(0.01, min(0.99, condition_conf)))
+        model2_conf = float(max(0.01, min(condition_conf, model2_conf)))
+
+        cal = calibration if calibration is not None else self.calibration
+        eff_imgsz = stage2_imgsz if stage2_imgsz is not None else (
+            cal.get("stage2_imgsz", DEFAULT_STAGE2_IMGSZ) if isinstance(cal, Mapping) else DEFAULT_STAGE2_IMGSZ
+        )
+        stage2_imgsz = max(64, int(eff_imgsz))
+        temperature = float(cal.get("temperature", 1.0)) if isinstance(cal, Mapping) else 1.0
+        class_thresholds = dict(cal.get("class_thresholds", {})) if isinstance(cal, Mapping) else {}
+
+        img = self._read(image)
+        height, width = img.shape[:2]
+        if image_id is not None:
+            resolved_id = str(image_id)
+        elif isinstance(image, (str, Path)):
+            resolved_id = Path(str(image)).stem
+        else:
+            resolved_id = "frame"
+
+        cond_results = self.condition_model.predict(
+            source=img,
+            imgsz=stage2_imgsz,
+            conf=model2_conf,
+            device=self.device,
+            verbose=False,
+        )
+        raw_boxes = cond_results[0].boxes if (cond_results and cond_results[0].boxes is not None) else []
+
+        candidates: List[Dict[str, Any]] = []
+        for cb in raw_boxes:
+            cls_id = int(cb.cls[0])
+            raw_class = str(self.condition_names.get(cls_id, str(cls_id)))
+            mapped = CONDITION_MAPPING.get(raw_class)
+            if mapped is None:
+                continue  # Snow or unmapped class ignored per CONDITION_MAPPING
+
+            raw_conf = float(cb.conf[0])
+            cal_conf = apply_temperature_scaling(raw_conf, temperature)
+            cls_thr = float(class_thresholds.get(mapped, condition_conf))
+            if cal_conf >= cls_thr:
+                panel_condition = mapped
+            elif emit_uncertain:
+                panel_condition = "Uncertain"
+            else:
+                continue
+
+            x1, y1, x2, y2 = map(float, cb.xyxy[0].tolist())
+            ix1 = max(0, min(int(round(x1)), width - 1))
+            iy1 = max(0, min(int(round(y1)), height - 1))
+            ix2 = max(ix1 + 1, min(int(round(x2)), width))
+            iy2 = max(iy1 + 1, min(int(round(y2)), height))
+            candidates.append({
+                "bbox_xyxy": [ix1, iy1, ix2, iy2],
+                "raw_class": raw_class,
+                "panel_condition": panel_condition,
+                "confidence": round(raw_conf, 4),
+                "calibrated_confidence": round(cal_conf, 4),
+            })
+
+        # Physical containment dedup: suppress Normal boxes containing any surviving defect center
+        defect_centers = [
+            ((d["bbox_xyxy"][0] + d["bbox_xyxy"][2]) * 0.5, (d["bbox_xyxy"][1] + d["bbox_xyxy"][3]) * 0.5)
+            for d in candidates
+            if d["panel_condition"] in ("Dirty or soiled", "Damaged")
+        ]
+        surviving: List[Dict[str, Any]] = []
+        for d in candidates:
+            if d["panel_condition"] == "Normal" and defect_centers:
+                nx1, ny1, nx2, ny2 = d["bbox_xyxy"]
+                if any(nx1 <= cx <= nx2 and ny1 <= cy <= ny2 for cx, cy in defect_centers):
+                    continue
+            surviving.append(d)
+        surviving.sort(key=lambda d: d["calibrated_confidence"], reverse=True)
+
+        counts: Dict[str, int] = {
+            "Normal": 0,
+            "Dirty or soiled": 0,
+            "Damaged": 0,
+            "Uncertain": 0,
+        }
+        for d in surviving:
+            cond = d["panel_condition"]
+            if cond in counts:
+                counts[cond] += 1
+
+        if counts["Damaged"] > 0:
+            frame_condition: Optional[str] = "Damaged"
+        elif counts["Dirty or soiled"] > 0:
+            frame_condition = "Dirty or soiled"
+        elif counts["Normal"] > 0:
+            frame_condition = "Normal"
+        else:
+            frame_condition = None
+
+        return {
+            "image_id": resolved_id,
+            "image_size": [int(width), int(height)],
+            "vision_mode": "direct_stage2_closeup",
+            "frame_condition": frame_condition,
+            "counts": counts,
+            "detections": surviving,
+            "thresholds": {
+                "model2_conf": model2_conf,
+                "condition_conf": condition_conf,
+                "stage2_imgsz": stage2_imgsz,
+                "temperature": round(temperature, 4),
+                "emit_uncertain": bool(emit_uncertain),
+            },
+        }
+
+
+def annotate_detections_bgr(
+    bgr_image: np.ndarray,
+    result: Mapping[str, Any],
+    *,
+    mode_badge: Optional[str] = None,
+    fps: Optional[float] = None,
+    max_width: int = 960,
+) -> np.ndarray:
+    """Render daylight-readable condition bounding boxes and a compact top-left HUD bar onto a BGR frame.
+
+    Supports both ``infer_direct_stage2()`` and ``infer()`` result dicts. Resizes down to
+    ``width <= max_width`` preserving aspect ratio and BGR ``uint8`` shape without mutating input.
+    """
+    import cv2
+    import numpy as np
+
+    img = np.asarray(bgr_image)
+    if img.ndim == 2:
+        img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    elif img.ndim == 3 and img.shape[2] == 4:
+        img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+    if img.dtype != np.uint8:
+        img = np.clip(img, 0, 255).astype(np.uint8)
+
+    orig_h, orig_w = img.shape[:2]
+    if max_width is not None and int(max_width) > 0 and orig_w > int(max_width):
+        target_w = int(max_width)
+        target_h = max(1, int(round(orig_h * (target_w / float(orig_w)))))
+        canvas = cv2.resize(img, (target_w, target_h), interpolation=cv2.INTER_AREA)
+    else:
+        canvas = img.copy()
+
+    new_h, new_w = canvas.shape[:2]
+    scale_x = new_w / float(max(1, orig_w))
+    scale_y = new_h / float(max(1, orig_h))
+
+    dets = list(result.get("detections") or []) if isinstance(result, Mapping) else []
+    counts: Dict[str, int] = {"Normal": 0, "Dirty or soiled": 0, "Damaged": 0, "Uncertain": 0}
+    raw_counts = result.get("counts") if isinstance(result, Mapping) else None
+    if isinstance(raw_counts, Mapping):
+        for k in counts:
+            counts[k] = int(raw_counts.get(k, 0) or 0)
+    else:
+        for d in dets:
+            cond = d.get("panel_condition") if "panel_condition" in d else d.get("condition")
+            if cond not in counts:
+                cond = "Uncertain"
+            counts[cond] += 1
+
+    frame_cond = result.get("frame_condition") if isinstance(result, Mapping) else None
+    if frame_cond is None:
+        if counts["Damaged"] > 0:
+            frame_cond = "Damaged"
+        elif counts["Dirty or soiled"] > 0:
+            frame_cond = "Dirty or soiled"
+        elif counts["Normal"] > 0:
+            frame_cond = "Normal"
+
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    box_thick = 2 if new_w >= 480 else 1
+    font_scale = 0.48 if new_w >= 640 else 0.40
+
+    for d in dets:
+        bbox = d.get("bbox_xyxy") or d.get("bounding_box")
+        if not bbox or len(bbox) < 4:
+            continue
+        x1 = max(0, min(int(round(float(bbox[0]) * scale_x)), new_w - 1))
+        y1 = max(0, min(int(round(float(bbox[1]) * scale_y)), new_h - 1))
+        x2 = max(x1 + 1, min(int(round(float(bbox[2]) * scale_x)), new_w - 1))
+        y2 = max(y1 + 1, min(int(round(float(bbox[3]) * scale_y)), new_h - 1))
+
+        cond = d.get("panel_condition") if "panel_condition" in d else d.get("condition")
+        if cond not in CONDITION_COLORS_BGR:
+            cond = "Uncertain"
+        color = CONDITION_COLORS_BGR[cond]
+
+        if box_thick >= 2:
+            cv2.rectangle(
+                canvas,
+                (max(0, x1 - 1), max(0, y1 - 1)),
+                (min(new_w - 1, x2 + 1), min(new_h - 1, y2 + 1)),
+                (15, 23, 42),
+                1,
+            )
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), color, box_thick)
+
+        conf_val = d.get("calibrated_confidence")
+        if conf_val is None:
+            conf_val = d.get("confidence")
+        if conf_val is None:
+            conf_val = d.get("model1_confidence", 0.0)
+        raw_cls = d.get("raw_class") or d.get("condition_detail")
+        if raw_cls and raw_cls not in (cond, "Non Defective"):
+            label = f"{cond} ({raw_cls}) {float(conf_val):.0%}"
+        else:
+            label = f"{cond} {float(conf_val):.0%}"
+
+        (tw, th), baseline = cv2.getTextSize(label, font, font_scale, 1)
+        pad_x, pad_y = 4, 3
+        pill_h = th + baseline + pad_y * 2
+        pill_y1 = y1 - pill_h if (y1 - pill_h) >= 40 else y1
+        pill_y2 = min(new_h - 1, pill_y1 + pill_h)
+        pill_x1 = x1
+        pill_x2 = min(new_w - 1, x1 + tw + pad_x * 2)
+        cv2.rectangle(canvas, (pill_x1, pill_y1), (pill_x2, pill_y2), color, -1)
+        text_bgr = (15, 23, 42) if cond == "Dirty or soiled" else (255, 255, 255)
+        cv2.putText(
+            canvas,
+            label,
+            (pill_x1 + pad_x, min(new_h - 2, pill_y2 - baseline - pad_y + 1)),
+            font,
+            font_scale,
+            text_bgr,
+            1,
+            cv2.LINE_AA,
+        )
+
+    # Compact top-left HUD bar
+    badge = mode_badge
+    if not badge:
+        vmode = result.get("vision_mode") if isinstance(result, Mapping) else None
+        badge = "CLOSE-UP" if vmode == "direct_stage2_closeup" else "AERIAL 2-STAGE"
+    parts = [str(badge)]
+    total = sum(counts.values())
+    if total == 0:
+        parts.append("NO DETECTIONS")
+    else:
+        count_bits = [
+            f"DMG:{counts['Damaged']}",
+            f"DIRTY:{counts['Dirty or soiled']}",
+            f"OK:{counts['Normal']}",
+        ]
+        if counts["Uncertain"] > 0:
+            count_bits.append(f"UNC:{counts['Uncertain']}")
+        parts.append(" ".join(count_bits))
+    if fps is not None:
+        parts.append(f"{float(fps):.1f} FPS")
+    hud_text = "  |  ".join(parts)
+
+    hud_scale = 0.50 if new_w >= 640 else 0.40
+    (hw, hh), hbase = cv2.getTextSize(hud_text, font, hud_scale, 1)
+    hx1, hy1 = 8, 8
+    accent_w = 5
+    hx2 = min(new_w - 8, hx1 + accent_w + hw + 18)
+    hy2 = min(new_h - 8, hy1 + hh + hbase + 14)
+    if hx2 > hx1 + 4 and hy2 > hy1 + 4:
+        roi = canvas[hy1:hy2, hx1:hx2]
+        bg = np.full_like(roi, (42, 23, 15), dtype=np.uint8)
+        cv2.addWeighted(bg, 0.78, roi, 0.22, 0.0, dst=roi)
+        accent_bgr = CONDITION_COLORS_BGR.get(frame_cond or "", (184, 163, 148))
+        cv2.rectangle(canvas, (hx1, hy1), (min(hx2, hx1 + accent_w), hy2), accent_bgr, -1)
+        cv2.rectangle(canvas, (hx1, hy1), (hx2, hy2), (90, 100, 115), 1)
+        cv2.putText(
+            canvas,
+            hud_text,
+            (hx1 + accent_w + 8, hy1 + hh + 7),
+            font,
+            hud_scale,
+            (248, 250, 252),
+            1,
+            cv2.LINE_AA,
+        )
+
+    return canvas
 
 
 # --------------------------------------------------------------------------- #

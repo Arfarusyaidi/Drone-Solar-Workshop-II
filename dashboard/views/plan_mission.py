@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping
 
@@ -10,13 +11,84 @@ import pandas as pd
 import streamlit as st
 
 import geo_map_component as GMAP
+import live_link_service as LLS
 import mission_control_view as MC
 import mission_db as MDB
 import mission_planner_adapter as MPA
 import run_current_pipeline as rcp
-from views.design_system import active_theme_type
+import weather_service as WS
+from views.design_system import MODE_LIVE_TELEMETRY, PAGE_CONTROL, active_theme_type
 from views.helpers import fmt_duration
 from views.ui_components import render_mission_summary_grid
+
+
+_WEATHER_OFFLINE_COOLDOWN_S = 60.0
+_WEATHER_ONLINE_TTL_S = 600.0
+
+
+def _get_site_weather_safe(lat: float, lon: float, *, force_refresh: bool = False) -> Dict[str, Any]:
+    """Fetch Open-Meteo site weather with session-level offline cooldown so UI never stalls."""
+    now = time.time()
+    site_key = (round(float(lat), 3), round(float(lon), 3))
+    cache = st.session_state.get("_plan_weather_cache")
+    if (
+        not force_refresh
+        and isinstance(cache, Mapping)
+        and cache.get("key") == site_key
+        and isinstance(cache.get("data"), Mapping)
+    ):
+        ttl = _WEATHER_ONLINE_TTL_S if cache["data"].get("ok") else _WEATHER_OFFLINE_COOLDOWN_S
+        if (now - float(cache.get("ts") or 0.0)) <= ttl:
+            return dict(cache["data"])
+
+    try:
+        wx = WS.fetch_site_weather(
+            float(lat),
+            float(lon),
+            timeout_s=2.0,
+            ttl_s=_WEATHER_ONLINE_TTL_S,
+            force_refresh=force_refresh,
+        )
+    except Exception as exc:
+        wx = {
+            "ok": False,
+            "status": "OFFLINE",
+            "reason": f"Weather service error: {exc}",
+            "wind_speed_mps": None,
+            "wind_gust_mps": None,
+            "precipitation_mm": None,
+            "cloud_cover_pct": None,
+            "shortwave_radiation_wm2": None,
+            "temperature_c": None,
+            "fetched_at": now,
+            "cached": False,
+            "source": "open-meteo",
+        }
+
+    st.session_state["_plan_weather_cache"] = {"key": site_key, "ts": now, "data": dict(wx)}
+    return dict(wx)
+
+
+def _weather_status_color(status: str) -> str:
+    st_u = str(status or "OFFLINE").strip().upper()
+    if st_u == "GO":
+        return "green"
+    if st_u == "CAUTION":
+        return "orange"
+    if st_u == "NO-GO":
+        return "red"
+    return "gray"
+
+
+def _checklist_item_color(status: str) -> str:
+    st_u = str(status or "OFFLINE").strip().upper()
+    if st_u == "PASS":
+        return "green"
+    if st_u == "WARN":
+        return "orange"
+    if st_u == "FAIL":
+        return "red"
+    return "gray"
 
 
 def _init_planner_state(default_telemetry_path: Path) -> None:
@@ -504,8 +576,91 @@ def render_plan_mission_page(
                     st.toast(f"Route generation completed ({len(res['waypoints'])} waypoints).")
                     st.rerun()
 
-        # Route Summary & Mission Controls
+        # Live Weather & Pre-Flight Gate + 1-Click Live Ops Handoff
         plan_res = st.session_state.get("plan_result")
+        planned_wps = st.session_state.get("planned_waypoints") or []
+        with st.container(border=True):
+            wx_hdr, wx_btn_col = st.columns([1.65, 1.0], vertical_alignment="center")
+            wx_hdr.markdown("**:material/cloud: Live Weather & Pre-Flight Gate**")
+            force_wx = wx_btn_col.button(
+                "Refresh weather",
+                icon=":material/refresh:",
+                width="stretch",
+                key="plan_weather_refresh_btn",
+            )
+
+            wx_lat = float(st.session_state.get("plan_center_lat", 2.3138))
+            wx_lon = float(st.session_state.get("plan_center_lon", 102.3190))
+            wx = _get_site_weather_safe(wx_lat, wx_lon, force_refresh=bool(force_wx))
+            wx_status = str(wx.get("status") or "OFFLINE").upper()
+            wx_color = _weather_status_color(wx_status)
+
+            rz_ok_gate = True
+            if isinstance(plan_res, Mapping) and isinstance(plan_res.get("restricted_check"), Mapping):
+                rz_ok_gate = bool(plan_res["restricted_check"].get("ok", True))
+            elif planned_wps and st.session_state.get("plan_restricted_zones"):
+                rz_ok_gate = bool(
+                    MPA.check_restricted_zones(
+                        planned_wps, st.session_state.get("plan_restricted_zones", [])
+                    ).get("ok", True)
+                )
+
+            live_snap = LLS.get_live_snapshot()
+            pf = LLS.build_preflight_checklist(live_snap, wx, restricted_ok=rz_ok_gate)
+            pf_overall = str(pf.get("overall") or "CAUTION").upper()
+            pf_items = list(pf.get("items") or [])
+
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.badge(f"Weather: {wx_status}", icon=":material/air:", color=wx_color)
+                st.badge(
+                    f"Pre-flight: {pf_overall}",
+                    icon=":material/checklist:",
+                    color=_weather_status_color(pf_overall),
+                )
+
+            wind_v = wx.get("wind_speed_mps")
+            gust_v = wx.get("wind_gust_mps")
+            precip_v = wx.get("precipitation_mm")
+            irr_v = wx.get("shortwave_radiation_wm2")
+
+            wm1, wm2 = st.columns(2)
+            wm1.metric("Wind speed", f"{float(wind_v):.1f} m/s" if wind_v is not None else "—")
+            wm2.metric("Wind gusts", f"{float(gust_v):.1f} m/s" if gust_v is not None else "—")
+            wm3, wm4 = st.columns(2)
+            wm3.metric("Precipitation", f"{float(precip_v):.2f} mm" if precip_v is not None else "—")
+            wm4.metric("Solar irradiance", f"{float(irr_v):.0f} W/m²" if irr_v is not None else "—")
+
+            wx_reason = str(wx.get("reason") or "Weather telemetry unavailable (offline).")
+            wx_src_tag = "cached" if wx.get("cached") else ("live" if wx.get("ok") else "offline")
+            st.caption(f"{wx_reason} (`open-meteo`, {wx_src_tag})")
+
+            pass_cnt = sum(1 for it in pf_items if str(it.get("status", "")).upper() == "PASS")
+            with st.expander(
+                f"Pre-flight checklist ({pass_cnt}/{len(pf_items)} pass)",
+                icon=":material/fact_check:",
+                expanded=False,
+            ):
+                for item in pf_items:
+                    it_status = str(item.get("status") or "OFFLINE").upper()
+                    it_color = _checklist_item_color(it_status)
+                    st.markdown(
+                        f"- **{item.get('name', 'Gate')}** :{it_color}-badge[{it_status}] — {item.get('detail', '')}"
+                    )
+
+            if st.button(
+                "Launch in Live Drone Operations",
+                type="primary",
+                icon=":material/flight_takeoff:",
+                width="stretch",
+                disabled=not bool(planned_wps),
+                key="plan_launch_live_ops_btn",
+                help="Switch to Mission Control in Live Drone Telemetry mode with the generated waypoints ready.",
+            ):
+                st.session_state["_pending_nav_page"] = PAGE_CONTROL
+                st.session_state["_pending_data_source_mode"] = MODE_LIVE_TELEMETRY
+                st.rerun()
+
+        # Route Summary & Mission Controls
         if plan_res is not None:
             with st.container(border=True):
                 st.markdown("**:material/fact_check: Route summary (Module B validated)**")
@@ -662,8 +817,6 @@ def render_plan_mission_page(
                             help="Requires safe restricted-zone check, live heartbeat, AND Safety Override armed in Settings.",
                             key="plan_upload_live_mavlink_btn",
                         ):
-                            import live_link_service as LLS
-
                             up_ok, up_msg = LLS.upload_live_mission(st.session_state.get("planned_waypoints", []))
                             (st.success if up_ok else st.error)(up_msg)
 

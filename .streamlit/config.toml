@@ -9,44 +9,44 @@ headingFontSizes = ["1.75rem", "1.35rem", "1.125rem", "1rem", "0.9375rem", "0.87
 headingFontWeights = [700, 700, 600, 600, 600, 600]
 metricValueFontSize = "1.6rem"
 metricValueFontWeight = 700
-baseRadius = "8px"
-buttonRadius = "8px"
+baseRadius = "2px"
+buttonRadius = "3px"
 linkUnderline = false
 showWidgetBorder = true
 showSidebarBorder = true
-paddingTop = "0.75rem"
+paddingTop = "0.5rem"
 paddingBottom = "1.75rem"
 
 [theme.light]
 primaryColor = "#D97706"
-backgroundColor = "#F5F7FA"
+backgroundColor = "#F8FAFC"
 secondaryBackgroundColor = "#FFFFFF"
-textColor = "#172B45"
+textColor = "#0B192C"
 linkColor = "#2563EB"
-borderColor = "#E2E8F0"
+borderColor = "#CBD5E1"
 codeBackgroundColor = "#EDF2F7"
-codeTextColor = "#172B45"
+codeTextColor = "#0B192C"
 greenColor = "#16A34A"
 orangeColor = "#F59E0B"
 yellowColor = "#EAB308"
 redColor = "#DC2626"
 blueColor = "#2563EB"
-grayColor = "#526174"
-dataframeBorderColor = "#E2E8F0"
+grayColor = "#475569"
+dataframeBorderColor = "#CBD5E1"
 dataframeHeaderBackgroundColor = "#EDF2F7"
-dataframeHeaderTextColor = "#172B45"
+dataframeHeaderTextColor = "#0B192C"
 chartCategoricalColors = ["#2563EB", "#16A34A", "#F59E0B", "#DC2626", "#0891B2", "#7C3AED", "#526174"]
 
 [theme.light.sidebar]
 backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F5F7FA"
-textColor = "#172B45"
+secondaryBackgroundColor = "#F8FAFC"
+textColor = "#0B192C"
 primaryColor = "#D97706"
-borderColor = "#E2E8F0"
+borderColor = "#CBD5E1"
 linkColor = "#2563EB"
 codeBackgroundColor = "#EDF2F7"
-codeTextColor = "#172B45"
-paddingTop = "0.65rem"
+codeTextColor = "#0B192C"
+paddingTop = "0.5rem"
 paddingBottom = "1rem"
 
 [theme.dark]

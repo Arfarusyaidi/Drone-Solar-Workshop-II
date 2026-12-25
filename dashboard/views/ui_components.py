@@ -27,7 +27,12 @@ from views.design_system import (
     MODE_LIVE_TELEMETRY,
     MODE_REAL,
     NAV_PAGES,
+    OPERATOR_MODE_LABELS,
+    PAGE_CONTROL,
+    PAGE_FINDINGS,
     PAGE_META,
+    PAGE_OVERVIEW,
+    PAGE_PLAN,
     operating_mode_meta,
 )
 from views.helpers import fmt_duration
@@ -86,15 +91,19 @@ def render_sidebar_navigation(
         )
 
         st.space("small")
-        st.markdown("**Operating mode & data source**")
+        st.markdown("**Operating mode**")
         mode = st.radio(
             "Data source",
             [MODE_REAL, MODE_LIVE_TELEMETRY, MODE_LIVE, MODE_LEGACY],
+            format_func=lambda m: OPERATOR_MODE_LABELS.get(m, m),
             key="data_source_mode",
             label_visibility="collapsed",
         )
 
         dataset_kind = "real_pipeline"
+        profiles = []
+        valid_ids = []
+        prof_by_id: Dict[str, Dict[str, Any]] = {}
         if mode == MODE_REAL:
             profiles = PA.list_output_profiles()
             valid_ids = [p["id"] for p in profiles]
@@ -104,7 +113,23 @@ def render_sidebar_navigation(
                 cur_prof = "default"
             prof_by_id = {p["id"]: p for p in profiles}
             dataset_kind = str((prof_by_id.get(cur_prof) or {}).get("dataset_kind") or "real_pipeline")
-            if len(profiles) > 1:
+
+        if mode == MODE_REAL and dataset_kind == "synthetic_benchmark":
+            op_label, op_color, op_icon, op_desc = (
+                "SYNTHETIC BENCHMARK",
+                "orange",
+                ":material/science:",
+                "Physics-projected synthetic utility-scale benchmark dataset (not live flight telemetry).",
+            )
+        else:
+            op_label, op_color, op_icon, op_desc = operating_mode_meta(
+                mode, playing=bool(st.session_state.get("playing", False))
+            )
+        st.badge(op_label, icon=op_icon, color=op_color)
+
+        with st.expander("Data source & replay archive", expanded=False, icon=":material/folder_data:"):
+            st.caption(op_desc)
+            if mode == MODE_REAL and len(profiles) > 1:
                 def _on_profile_change() -> None:
                     st.session_state["frame_slider"] = 0
                     st.session_state["playing"] = False
@@ -119,20 +144,6 @@ def render_sidebar_navigation(
                     on_change=_on_profile_change,
                 )
 
-        if mode == MODE_REAL and dataset_kind == "synthetic_benchmark":
-            op_label, op_color, op_icon, op_desc = (
-                "SYNTHETIC BENCHMARK",
-                "orange",
-                ":material/science:",
-                "Physics-projected synthetic utility-scale benchmark dataset (not live flight telemetry).",
-            )
-        else:
-            op_label, op_color, op_icon, op_desc = operating_mode_meta(
-                mode, playing=bool(st.session_state.get("playing", False))
-            )
-        st.badge(op_label, icon=op_icon, color=op_color)
-        st.caption(op_desc)
-
         if st.session_state.get("_gen_error"):
             st.error(st.session_state["_gen_error"], title="Pipeline error")
 
@@ -141,6 +152,48 @@ def render_sidebar_navigation(
         st.caption("Theme: Daylight default · Switch in `⋮` → Settings → Theme")
 
     return str(page), str(mode)
+
+
+def render_operator_workflow_bar(
+    current_page: str,
+    *,
+    on_navigate: Callable[[str], None],
+    needs_review_cnt: int = 0,
+    drone_connected: bool = False,
+) -> None:
+    """Backward-compatible helper rendering the 4-step clickable workflow lens buttons."""
+    step2_label = "3. Fly & Cam · LIVE" if drone_connected else "3. Fly & Cam"
+    step3_label = (
+        f"4. Review ({int(needs_review_cnt)})"
+        if int(needs_review_cnt) > 0
+        else "4. Review"
+    )
+    steps = [
+        ("wf_step_0", "1. Array", PAGE_OVERVIEW, ":material/solar_power:"),
+        ("wf_step_1", "2. Plan", PAGE_PLAN, ":material/edit_location_alt:"),
+        ("wf_step_2", step2_label, PAGE_CONTROL, ":material/flight_takeoff:"),
+        ("wf_step_3", step3_label, PAGE_FINDINGS, ":material/fact_check:"),
+    ]
+    with st.container(key="operator_workflow_bar"):
+        cols = st.columns(4, gap="small")
+        for col, (btn_key, label, target_page, icon) in zip(cols, steps):
+            is_active = current_page == target_page
+            col.button(
+                label,
+                key=btn_key,
+                icon=icon,
+                type="primary" if is_active else "secondary",
+                width="stretch",
+                on_click=on_navigate,
+                args=(target_page,),
+            )
+
+
+def _default_navigate(target_page: str) -> None:
+    if target_page in NAV_PAGES:
+        st.session_state["nav_page"] = target_page
+        if target_page != PAGE_CONTROL:
+            st.session_state["playing"] = False
 
 
 def render_global_header(
@@ -157,9 +210,11 @@ def render_global_header(
     playing: bool = False,
     last_updated: str = "Not available",
     dataset_kind: str = "real_pipeline",
+    on_navigate: Optional[Callable[[str], None]] = None,
+    needs_review_cnt: int = 0,
 ) -> None:
-    """Consistent global application header rendered at the top of every page."""
-    meta = PAGE_META.get(page, {"title": page, "icon": ":material/dashboard:"})
+    """Compact single-row Instrument Rail rendered at the top of every page."""
+    meta = PAGE_META.get(page, {"title": page, "short_label": page, "icon": ":material/dashboard:"})
     if mode == MODE_REAL and dataset_kind == "synthetic_benchmark":
         op_label, op_color, op_icon = ("SYNTHETIC BENCHMARK", "orange", ":material/science:")
     else:
@@ -172,22 +227,54 @@ def render_global_header(
     notif_icon = ":material/notifications_active:" if notif_cnt > 0 else ":material/notifications:"
     notif_label = f"{notif_cnt}" if notif_cnt > 0 else "0"
 
-    drone_badge = "Connected" if drone_connected else "Disconnected"
+    drone_badge = "LIVE" if drone_connected else "Offline"
     drone_color = "green" if drone_connected else "orange"
-    m_color = status_badge_color(mission_status)
+    nav_cb = on_navigate or _default_navigate
+
+    step2_label = "3. Fly & Cam · LIVE" if drone_connected else "3. Fly & Cam"
+    step3_label = (
+        f"4. Review ({int(needs_review_cnt)})"
+        if int(needs_review_cnt) > 0
+        else "4. Review"
+    )
+    steps = [
+        ("wf_step_0", "1. Array", PAGE_OVERVIEW, ":material/solar_power:"),
+        ("wf_step_1", "2. Plan", PAGE_PLAN, ":material/edit_location_alt:"),
+        ("wf_step_2", step2_label, PAGE_CONTROL, ":material/flight_takeoff:"),
+        ("wf_step_3", step3_label, PAGE_FINDINGS, ":material/fact_check:"),
+    ]
 
     with st.container(border=True, key="global_app_header"):
-        left_col, right_col = st.columns([1.45, 2.55], vertical_alignment="center")
+        left_col, center_col, right_col = st.columns(
+            [1.35, 2.65, 1.50], vertical_alignment="center", gap="small"
+        )
         with left_col:
-            st.markdown(f"#### {meta['icon']} {meta['title']}")
-            st.caption(f"Solar Mission Control  ·  **{site_name}**  ·  Mission `{mission_id}`")
+            st.markdown(f"**{meta['icon']} {site_name}** · :{op_color}-badge[{op_label}]")
+            st.caption(f"{meta.get('short_label', page)} · `{mission_id}` · {mission_status}")
+
+        with center_col:
+            step_cols = st.columns(4, gap="small")
+            for col, (btn_key, label, target_page, icon) in zip(step_cols, steps):
+                is_active = page == target_page
+                col.button(
+                    label,
+                    key=btn_key,
+                    icon=icon,
+                    type="primary" if is_active else "secondary",
+                    width="stretch",
+                    on_click=nav_cb,
+                    args=(target_page,),
+                )
 
         with right_col:
-            with st.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center"):
-                st.badge(op_label, icon=op_icon, color=op_color)
+            with st.container(
+                horizontal=True,
+                horizontal_alignment="right",
+                vertical_alignment="center",
+                gap="small",
+            ):
                 st.badge(f"Drone: {drone_badge}", icon=":material/flight:", color=drone_color)
                 st.badge(f"Health: {h_label}", icon=":material/monitor_heart:", color=h_color)
-                st.badge(f"Mission: {mission_status}", icon=":material/flag:", color=m_color)
 
                 with st.popover(notif_label, icon=notif_icon, help="Operational notifications & active alerts"):
                     st.markdown(f"**Operational alerts ({len(alerts)})**")

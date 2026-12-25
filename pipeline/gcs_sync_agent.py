@@ -43,6 +43,13 @@ SYNC_FILES: Tuple[str, ...] = (
     "telemetry_used.csv",
 )
 
+LIVE_FRAME_FILENAME = "latest_frame.jpg"
+LIVE_DETECTIONS_FILENAME = "latest_detections.json"
+LIVE_ENDPOINTS: Dict[str, Tuple[str, str]] = {
+    "live/frame.jpg": (LIVE_FRAME_FILENAME, "image/jpeg"),
+    "live/detections.json": (LIVE_DETECTIONS_FILENAME, "application/json; charset=utf-8"),
+}
+
 
 def _file_manifest(root: Path) -> Dict[str, Dict[str, object]]:
     files: Dict[str, Dict[str, object]] = {}
@@ -89,6 +96,21 @@ def _make_handler(serve_dir: Path, allow_mission_upload: bool):
             if path in ("", "health", "manifest.json"):
                 self._send_json(HTTPStatus.OK, _file_manifest(serve_dir))
                 return
+            if path in LIVE_ENDPOINTS:
+                filename, ctype = LIVE_ENDPOINTS[path]
+                target = serve_dir / filename
+                try:
+                    data = target.read_bytes()
+                except FileNotFoundError:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": f"live preview missing: {filename}"})
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if path.startswith("files/"):
                 name = path[len("files/"):]
                 if name not in SYNC_FILES:
@@ -111,6 +133,23 @@ def _make_handler(serve_dir: Path, allow_mission_upload: bool):
 
         def do_POST(self) -> None:  # noqa: N802
             path = self.path.split("?", 1)[0].strip("/")
+            if path == "live" or path.startswith("live/"):
+                # Drain small unread POST bodies so Windows TCP stacks do not send RST before client reads 405
+                try:
+                    unread = int(self.headers.get("Content-Length", "0") or 0)
+                    if 0 < unread <= 65_536:
+                        self.rfile.read(unread)
+                except ValueError:
+                    pass
+                raw = json.dumps({"error": "live endpoints are read-only"}, ensure_ascii=False).encode("utf-8")
+                self.send_response(HTTPStatus.METHOD_NOT_ALLOWED)
+                self.send_header("Allow", "GET")
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             if path != "mission":
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown POST endpoint"})
                 return
@@ -136,9 +175,18 @@ def _make_handler(serve_dir: Path, allow_mission_upload: bool):
     return SyncHandler
 
 
-def run_server(serve_dir: Path, host: str, port: int, allow_mission_upload: bool) -> int:
+def create_server(
+    serve_dir: Path,
+    host: str = "0.0.0.0",
+    port: int = 8765,
+    allow_mission_upload: bool = True,
+) -> ThreadingHTTPServer:
     serve_dir.mkdir(parents=True, exist_ok=True)
-    server = ThreadingHTTPServer((host, port), _make_handler(serve_dir, allow_mission_upload))
+    return ThreadingHTTPServer((host, port), _make_handler(serve_dir, allow_mission_upload))
+
+
+def run_server(serve_dir: Path, host: str, port: int, allow_mission_upload: bool) -> int:
+    server = create_server(serve_dir, host=host, port=port, allow_mission_upload=allow_mission_upload)
     print(f"[GCS-Sync] Serving snapshots from {serve_dir} on http://{host}:{port} (mission_upload={allow_mission_upload})")
     try:
         server.serve_forever()
