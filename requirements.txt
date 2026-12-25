@@ -12,8 +12,8 @@ openpyxl>=3.1.0
 scikit-learn>=1.4.0
 joblib>=1.3.0
 
-# Vision AI Cascade (Module A: YOLO26n .pt weights)
-ultralytics>=8.3.0
+# Vision AI Cascade (Module A: YOLO26n .pt weights; requires ultralytics >= 8.4.0)
+ultralytics>=8.4.0
 torch>=2.1.0
 opencv-python>=4.8.0
 Pillow>=10.0.0

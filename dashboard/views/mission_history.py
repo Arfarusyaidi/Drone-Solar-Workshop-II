@@ -47,11 +47,19 @@ def _render_live_plant_ml_workbench() -> None:
 
     # Header KPI strip + Retrain action
     with st.container(border=True):
+        ok_sk, saved_sk, rt_sk = PME.check_bundle_sklearn_version(bundle)
         h1, h2 = st.columns([3.0, 1.0], vertical_alignment="center")
         h1.markdown(
             f"**Live scikit-learn models active** · Trained `{metrics.get('trained_at', 'N/A')}` "
-            f"(`{metrics.get('train_duration_s', 0)}s`) · Strict temporal holdout (leakage-free)"
+            f"(`{metrics.get('train_duration_s', 0)}s`, sklearn `{saved_sk}`) · Strict temporal holdout (leakage-free)"
         )
+        if not ok_sk and saved_sk != "unknown":
+            st.warning(
+                f"Bundle was serialized with `scikit-learn=={saved_sk}` while runtime is `{rt_sk}`. "
+                "Click **Retrain models** or pin `scikit-learn` versions to avoid pickle incompatibilities.",
+                title="scikit-learn version mismatch",
+                icon=":material/warning:",
+            )
         if h2.button(
             "Retrain models",
             icon=":material/model_training:",
@@ -191,6 +199,26 @@ def _render_live_plant_ml_workbench() -> None:
                 ),
                 border=True,
             )
+            st.caption(
+                f"90% prediction interval: {f_res['pred_ci90_low_kwh']:,.0f} – "
+                f"{f_res['pred_ci90_high_kwh']:,.0f} kWh"
+            )
+            if f_res.get("small_sample_warning"):
+                cv_r2_val = f_res.get("cv_mean_r2")
+                exp_cv = reg_meta.get("expanding_cv") or {}
+                cv_str = (
+                    f"Expanding-window CV ({int(exp_cv.get('n_folds', 0))} folds) yields "
+                    f"mean R² = `{cv_r2_val:.2f}` and MAE = `{float(exp_cv.get('cv_mean_mae_kwh', 0.0)):,.0f} kWh` "
+                    f"(residual std `{float(exp_cv.get('residual_std_kwh', 0.0)):,.0f} kWh`). "
+                    if cv_r2_val is not None
+                    else ""
+                )
+                st.warning(
+                    f"{f_res.get('small_sample_note', '')} {cv_str}"
+                    "Treat point energy forecasts as exploratory until multi-week/seasonal telemetry is added.",
+                    title="Small-sample energy forecast caveat",
+                    icon=":material/info:",
+                )
             if f_res.get("underperf_alert"):
                 st.warning(
                     f"Observed output is {(1.0 - f_res['performance_ratio']) * 100:.1f}% below weather-adjusted ML forecast — recommend scheduling a Stop-and-Scan drone inspection on `{f_cl}`.",
@@ -214,6 +242,15 @@ def _render_live_plant_ml_workbench() -> None:
                 hide_index=True,
                 alt="Temporal holdout R2, MAE, RMSE, and MAPE across candidate energy regressors",
             )
+            exp_cv = reg_meta.get("expanding_cv") or {}
+            if exp_cv:
+                st.caption(
+                    f"Expanding-window CV ({exp_cv.get('n_folds', 0)} folds): "
+                    f"mean R² = {exp_cv.get('cv_mean_r2', 'N/A')}, "
+                    f"MAE = {exp_cv.get('cv_mean_mae_kwh', 'N/A')} kWh, "
+                    f"residual std = {exp_cv.get('residual_std_kwh', 'N/A')} kWh · "
+                    f"runtime sklearn `{rt_sk}`"
+                )
 
         st.markdown("**Weather-Normalized Cluster Anomaly Priority (`IsolationForest`)**")
         st.dataframe(
@@ -300,6 +337,7 @@ def render_history_page(
             ":material/bolt: Solar plant & inverter analytics (Module D)",
         ],
         on_change="rerun",
+        key="hist_tabs",
     )
 
     if tab_runs.open:

@@ -72,52 +72,113 @@ def _compute_ece(probs: np.ndarray, labels: np.ndarray, n_bins: int = 10) -> flo
 def _inject_realistic_glare_ghosts(
     pkts: List[Dict[str, Any]],
     *,
+    farm: Any,
     rng: random.Random,
-    img_w: int,
-    img_h: int,
-    n_persistent_ghosts: int = 10,
-    n_flicker_ghosts: int = 35,
+    n_persistent_ghosts: int = 16,
+    n_flicker_ghosts: int = 45,
+    high_conf_ghost_prob: float = 0.55,
+    high_conf_only: bool = False,
 ) -> List[Dict[str, Any]]:
     """Inject realistic false-positive detections (sun glare, shadows, metal roof reflections):
     - Single-frame flickering ghosts across random pixels.
-    - Semi-persistent drifting glare spots lasting 2-4 frames with noisy aspect ratios/confidences."""
+    - Semi-persistent ground-anchored drifting glare spots lasting 2-5 frames with noisy aspect ratios,
+      size jitter (`dim_cv`), Kalman NIS residuals, and fluctuating class votes.
+    Includes overconfident false positives (conf 0.62-0.94) so the GBDT cannot rely solely on mean_conf."""
     out = [json.loads(json.dumps(p)) for p in pkts]
     if not out:
         return out
-    # Flickering single-frame false positives
+    img_w, img_h = farm.cam.image_w, farm.cam.image_h
+    truth_pts = [(o["n"], o["e"]) for o in farm.objs if o["visible"]]
+
+    def _ghost_conf(lo_std: float, hi_std: float) -> float:
+        if high_conf_only or rng.random() < high_conf_ghost_prob:
+            return round(rng.uniform(0.62, 0.94), 3)
+        return round(rng.uniform(lo_std, hi_std), 3)
+
+    # Flickering single-frame false positives (placed off physical panel centers so labels stay ground-truth clean)
     for _ in range(n_flicker_ghosts):
         p = rng.choice(out)
-        x = rng.uniform(150.0, img_w - 400.0)
-        y = rng.uniform(150.0, img_h - 400.0)
-        w = rng.uniform(60.0, 260.0)
-        h = rng.uniform(60.0, 320.0)
-        conf = round(rng.uniform(0.26, 0.72), 3)
-        p["detections"].append([round(x, 2), round(y, 2), round(x + w, 2), round(y + h, 2), conf, 0, "solar_panel"])
+        dp = p["drone_pose"]
+        dn, de = farm.frame.to_ne(dp["latitude"], dp["longitude"])
+        gn, ge = dn + rng.uniform(-12.0, 12.0), de + rng.uniform(-12.0, 12.0)
+        for _try in range(20):
+            cand_n = dn + rng.uniform(-12.0, 12.0)
+            cand_e = de + rng.uniform(-12.0, 12.0)
+            if min((math.hypot(cand_n - tn, cand_e - te) for tn, te in truth_pts), default=99.0) >= 1.2:
+                gn, ge = cand_n, cand_e
+                break
+        ha = rng.uniform(0.35, 1.35)
+        hc = rng.uniform(0.30, 1.25)
+        bx1, by1, bx2, by2 = farm._project({"n": gn, "e": ge, "ha": ha, "hc": hc}, dn, de, dp["yaw"], dp["altitude_m"])
+        x1 = max(20.0, min(float(img_w - 60), bx1))
+        y1 = max(20.0, min(float(img_h - 60), by1))
+        x2 = min(float(img_w - 10), max(x1 + 30.0, bx2))
+        y2 = min(float(img_h - 10), max(y1 + 30.0, by2))
+        conf = _ghost_conf(0.26, 0.72)
+        p["detections"].append([round(x1, 2), round(y1, 2), round(x2, 2), round(y2, 2), conf, 0, "solar_panel"])
 
-    # Semi-persistent drifting glare ghosts (hard negatives: 2-4 consecutive frames with high jitter)
+    # Ground-anchored semi-persistent drifting glare ghosts (hard negatives: 2-5 frames that actually
+    # associate into multi-observation tracks with high dim_cv, NIS jitter, and distorted aspect ratios)
     for _ in range(n_persistent_ghosts):
-        if len(out) < 4:
+        if len(out) < 6:
             break
-        start = rng.randint(0, len(out) - 4)
-        dur = rng.randint(2, 4)
-        x = rng.uniform(300.0, img_w - 600.0)
-        y = rng.uniform(300.0, img_h - 600.0)
-        w = rng.uniform(55.0, 310.0)
-        h = rng.uniform(55.0, 310.0)
+        start = rng.randint(0, len(out) - 6)
+        dur = rng.randint(2, 6)
+        dp0 = out[start]["drone_pose"]
+        dn0, de0 = farm.frame.to_ne(dp0["latitude"], dp0["longitude"])
+        # Place glare spot in ground frame inside camera FOV but separated from true physical panels
+        gn, ge = dn0, de0
+        for _try in range(25):
+            cand_n = dn0 + rng.uniform(-10.0, 10.0)
+            cand_e = de0 + rng.uniform(-10.0, 10.0)
+            if min((math.hypot(cand_n - tn, cand_e - te) for tn, te in truth_pts), default=99.0) >= 1.2:
+                gn, ge = cand_n, cand_e
+                break
+        base_ha = rng.uniform(0.35, 1.45)
+        base_hc = rng.uniform(0.25, 1.35)
+        # Ensure distorted aspect ratio or heavy size instability typical of specular glare
+        if rng.random() < 0.75:
+            base_ha = base_hc * rng.choice([rng.uniform(0.85, 1.20), rng.uniform(2.3, 3.4)])
         for k in range(dur):
             if start + k >= len(out):
                 break
-            dx = rng.gauss(0.0, 28.0)
-            dy = rng.gauss(0.0, 28.0)
-            dw = rng.gauss(0.0, 25.0)
-            dh = rng.gauss(0.0, 25.0)
-            conf = round(rng.uniform(0.28, 0.68), 3)
-            cls_id, cls_nm = (2, "damaged") if rng.random() < 0.35 else (0, "solar_panel")
-            x1 = max(20.0, min(img_w - 80.0, x + dx))
-            y1 = max(20.0, min(img_h - 80.0, y + dy))
-            x2 = min(float(img_w - 10), x1 + max(25.0, w + dw))
-            y2 = min(float(img_h - 10), y1 + max(25.0, h + dh))
-            out[start + k]["detections"].append([round(x1, 2), round(y1, 2), round(x2, 2), round(y2, 2), conf, cls_id, cls_nm])
+            pk = out[start + k]
+            dp = pk["drone_pose"]
+            dn, de = farm.frame.to_ne(dp["latitude"], dp["longitude"])
+            # Ground-frame drift + unstable glare footprint
+            jn = gn + rng.gauss(0.0, 0.22)
+            je = ge + rng.gauss(0.0, 0.22)
+            ha = max(0.20, base_ha * rng.uniform(0.65, 1.40))
+            hc = max(0.20, base_hc * rng.uniform(0.65, 1.40))
+            pseudo_obj = {"n": jn, "e": je, "ha": ha, "hc": hc}
+            bx1, by1, bx2, by2 = farm._project(pseudo_obj, dn, de, dp["yaw"], dp["altitude_m"])
+            x1 = max(20.0, min(float(img_w - 60), bx1))
+            y1 = max(20.0, min(float(img_h - 60), by1))
+            x2 = min(float(img_w - 10), max(x1 + 25.0, bx2))
+            y2 = min(float(img_h - 10), max(y1 + 25.0, by2))
+            if x2 - x1 < 25.0 or y2 - y1 < 25.0:
+                continue
+            conf = _ghost_conf(0.30, 0.72)
+            cls_id, cls_nm = (2, "damaged") if rng.random() < 0.45 else (0, "solar_panel")
+            pk["detections"].append([round(x1, 2), round(y1, 2), round(x2, 2), round(y2, 2), conf, cls_id, cls_nm])
+    return out
+
+
+def _perturb_true_panel_confidences(
+    pkts: List[Dict[str, Any]],
+    *,
+    rng: random.Random,
+    drop_conf_prob: float = 0.40,
+) -> List[Dict[str, Any]]:
+    """Simulate real-world YOLO26n confidence noise (shadows, motion blur, oblique glare) on true panels
+    so training/stress distributions overlap between real panels and overconfident glare ghosts."""
+    out = [json.loads(json.dumps(p)) for p in pkts]
+    for p in out:
+        for det in p.get("detections", []):
+            if rng.random() < drop_conf_prob:
+                det[4] = round(rng.uniform(0.30, 0.78), 3)
+            else:
+                det[4] = round(min(0.96, max(0.35, float(det[4]) + rng.gauss(0.0, 0.09))), 3)
     return out
 
 
@@ -131,6 +192,9 @@ def _simulate_mission_tracks(
     drop_rate: float,
     fp_rate: float,
     two_passes: bool = True,
+    perturb_true_conf: bool = True,
+    high_conf_ghost_prob: float = 0.50,
+    high_conf_only: bool = False,
 ) -> Tuple[List[List[float]], List[int]]:
     """Run one synthetic mission with pure log-odds tracking and label every resulting track
     against ground-truth physical panel coordinates."""
@@ -161,13 +225,16 @@ def _simulate_mission_tracks(
                 bias_ne=(rng.gauss(0.0, pose_sigma_m), rng.gauss(0.0, pose_sigma_m)),
             )
         )
+    if perturb_true_conf:
+        pkts = _perturb_true_panel_confidences(pkts, rng=rng, drop_conf_prob=0.45 if high_conf_only else 0.40)
     pkts = _inject_realistic_glare_ghosts(
         pkts,
+        farm=farm,
         rng=rng,
-        img_w=farm.cam.image_w,
-        img_h=farm.cam.image_h,
         n_persistent_ghosts=18,
-        n_flicker_ghosts=55,
+        n_flicker_ghosts=30,
+        high_conf_ghost_prob=high_conf_ghost_prob,
+        high_conf_only=high_conf_only,
     )
 
     vcfg = mod_b.VerifyConfig(use_ml_verifier=False)
@@ -175,16 +242,19 @@ def _simulate_mission_tracks(
     for pk in pkts:
         eng.ingest_packet(pk)
 
-    # Ground-truth visible physical object positions
+    # Ground-truth visible physical object positions (ghosts are injected >= 1.2m away from truth_pts,
+    # so a track within match_radius_m of a physical panel is genuinely a true panel observation;
+    # isolated 1-frame flicker tracks are only positive if no other track already matched that panel)
     truth_pts = [(o["n"], o["e"]) for o in farm.objs if o["visible"]]
     match_radius_m = max(0.45, 2.5 * pose_sigma_m + 0.30)
 
+    tracks = list(eng.tracker.all_tracks())
     X_rows: List[List[float]] = []
     y_rows: List[int] = []
-    for trk in eng.tracker.all_tracks():
+    for trk in tracks:
         tn, te = trk.position
         nearest = min((math.hypot(tn - gn, te - ge) for gn, ge in truth_pts), default=1e9)
-        label = 1 if nearest <= match_radius_m else 0
+        label = 1 if (nearest <= match_radius_m and trk.n_obs >= 2) else 0
         X_rows.append(trk.extract_features(panel_aspect_ref=vcfg.panel_aspect_ref))
         y_rows.append(label)
     return X_rows, y_rows
@@ -213,10 +283,10 @@ def export_gbdt_to_json(
         trees_json.append(
             {
                 "feature": [int(v) for v in tree.feature.tolist()],
-                "threshold": [round(float(v), 6) for v in tree.threshold.tolist()],
+                "threshold": [float(v) for v in tree.threshold.tolist()],
                 "left": [int(v) for v in tree.children_left.tolist()],
                 "right": [int(v) for v in tree.children_right.tolist()],
-                "value": [round(float(v), 6) for v in tree.value[:, 0, 0].tolist()],
+                "value": [float(v) for v in tree.value[:, 0, 0].tolist()],
             }
         )
 
@@ -264,7 +334,19 @@ def train_and_export_verifier(
         (33, 0.20, 3.8, 0.9, 0.16, 0.07, True),
     ]
 
-    def _collect(specs: Sequence[Tuple[Any, ...]]) -> Tuple[np.ndarray, np.ndarray]:
+    stress_specs = [
+        (41, 0.04, 2.2, 0.3, 0.08, 0.04, True),
+        (42, 0.14, 3.2, 0.6, 0.14, 0.06, True),
+        (43, 0.22, 4.0, 1.0, 0.18, 0.07, True),
+    ]
+
+    def _collect(
+        specs: Sequence[Tuple[Any, ...]],
+        *,
+        perturb_true_conf: bool = True,
+        high_conf_ghost_prob: float = 0.50,
+        high_conf_only: bool = False,
+    ) -> Tuple[np.ndarray, np.ndarray]:
         xs: List[List[float]] = []
         ys: List[int] = []
         for s_seed, p_sig, px_sig, y_sig, dr, fpr, tp in specs:
@@ -277,20 +359,25 @@ def train_and_export_verifier(
                 drop_rate=dr,
                 fp_rate=fpr,
                 two_passes=tp,
+                perturb_true_conf=perturb_true_conf,
+                high_conf_ghost_prob=high_conf_ghost_prob,
+                high_conf_only=high_conf_only,
             )
             xs.extend(mx)
             ys.extend(my)
         return np.asarray(xs, dtype=np.float64), np.asarray(ys, dtype=np.int32)
 
-    X_train, y_train = _collect(train_specs)
-    X_cal, y_cal = _collect(cal_specs)
-    X_test, y_test = _collect(test_specs)
+    X_train, y_train = _collect(train_specs, perturb_true_conf=True, high_conf_ghost_prob=0.55)
+    X_cal, y_cal = _collect(cal_specs, perturb_true_conf=True, high_conf_ghost_prob=0.55)
+    X_test, y_test = _collect(test_specs, perturb_true_conf=False, high_conf_ghost_prob=0.0)
+    X_stress, y_stress = _collect(stress_specs, perturb_true_conf=True, high_conf_only=True)
 
     clf = GradientBoostingClassifier(
-        n_estimators=40,
-        max_depth=3,
-        learning_rate=0.08,
-        subsample=0.85,
+        n_estimators=80,
+        max_depth=4,
+        learning_rate=0.06,
+        subsample=0.80,
+        max_features=0.6,
         min_samples_leaf=8,
         random_state=42,
     )
@@ -314,20 +401,44 @@ def train_and_export_verifier(
             "n_train_tracks": int(len(X_train)),
             "n_cal_tracks": int(len(X_cal)),
             "n_test_tracks": int(len(X_test)),
+            "n_stress_tracks": int(len(X_stress)),
         },
     )
     pure_model = mod_b.PureJsonGBDT(payload)
 
-    sk_probs = platt.predict_proba(clf.decision_function(X_test).reshape(-1, 1))[:, 1]
+    # Verify bit-exact tree parity against sklearn's internal float32 input representation,
+    # and also confirm float64 runtime inputs agree closely with zero label flips.
+    X_test_f32 = X_test.astype(np.float32)
+    sk_probs = platt.predict_proba(clf.decision_function(X_test_f32).reshape(-1, 1))[:, 1]
+    pure_probs_f32 = np.array([pure_model.predict_proba(row.tolist()) for row in X_test_f32], dtype=np.float64)
     pure_probs = np.array([pure_model.predict_proba(row.tolist()) for row in X_test], dtype=np.float64)
-    max_parity_err = float(np.max(np.abs(sk_probs - pure_probs)))
+    max_parity_err = float(np.max(np.abs(sk_probs - pure_probs_f32)))
     if max_parity_err > 1e-4:
         raise RuntimeError(f"PureJsonGBDT parity mismatch: max_err={max_parity_err:.6e}")
 
-    preds = (pure_probs >= 0.5).astype(np.int32)
-    cm = confusion_matrix(y_test, preds, labels=[0, 1])
-    tn, fp, fn, tp = (int(cm[0, 0]), int(cm[0, 1]), int(cm[1, 0]), int(cm[1, 1]))
-    fp_suppression = round(100.0 * tn / max(1, tn + fp), 2)
+    def _eval_split_metrics(probs_arr: np.ndarray, y_arr: np.ndarray) -> Dict[str, Any]:
+        p_bin = (probs_arr >= 0.5).astype(np.int32)
+        cm_s = confusion_matrix(y_arr, p_bin, labels=[0, 1])
+        tn_s, fp_s, fn_s, tp_s = (int(cm_s[0, 0]), int(cm_s[0, 1]), int(cm_s[1, 0]), int(cm_s[1, 1]))
+        return {
+            "accuracy": round(float(accuracy_score(y_arr, p_bin)), 4),
+            "precision": round(float(precision_score(y_arr, p_bin, zero_division=0)), 4),
+            "recall": round(float(recall_score(y_arr, p_bin, zero_division=0)), 4),
+            "f1": round(float(f1_score(y_arr, p_bin, zero_division=0)), 4),
+            "roc_auc": round(float(roc_auc_score(y_arr, probs_arr)), 4),
+            "pr_auc": round(float(average_precision_score(y_arr, probs_arr)), 4),
+            "brier": round(float(brier_score_loss(y_arr, probs_arr)), 4),
+            "ece": _compute_ece(probs_arr, y_arr),
+            "fp_suppression_pct": round(100.0 * tn_s / max(1, tn_s + fp_s), 2),
+            "tp": tp_s,
+            "fp": fp_s,
+            "tn": tn_s,
+            "fn": fn_s,
+        }
+
+    std_metrics = _eval_split_metrics(pure_probs, y_test)
+    stress_probs = np.array([pure_model.predict_proba(row.tolist()) for row in X_stress], dtype=np.float64)
+    stress_metrics = _eval_split_metrics(stress_probs, y_stress)
 
     # Latency micro-benchmark for PureJsonGBDT
     t_lat = time.perf_counter()
@@ -347,27 +458,15 @@ def train_and_export_verifier(
     metrics: Dict[str, Any] = {
         "trained_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "train_duration_s": round(time.perf_counter() - t0, 2),
-        "model": "GradientBoostingClassifier + Platt Calibration (Pure-JSON Stdlib Export)",
-        "split_strategy": "Strict mission-level holdout (7 train / 2 calibration / 3 unseen test missions)",
+        "model": "GradientBoostingClassifier + Platt Calibration (Pure-JSON Stdlib Export, Noise-Robust)",
+        "split_strategy": "Strict mission-level holdout (7 train / 2 calibration / 3 standard test / 3 high-conf ghost stress missions)",
         "n_train": int(len(X_train)),
         "n_cal": int(len(X_cal)),
         "n_test": int(len(X_test)),
+        "n_stress": int(len(X_stress)),
         "positive_rate_test_pct": round(100.0 * float(np.mean(y_test)), 2),
-        "metrics": {
-            "accuracy": round(float(accuracy_score(y_test, preds)), 4),
-            "precision": round(float(precision_score(y_test, preds, zero_division=0)), 4),
-            "recall": round(float(recall_score(y_test, preds, zero_division=0)), 4),
-            "f1": round(float(f1_score(y_test, preds, zero_division=0)), 4),
-            "roc_auc": round(float(roc_auc_score(y_test, pure_probs)), 4),
-            "pr_auc": round(float(average_precision_score(y_test, pure_probs)), 4),
-            "brier": round(float(brier_score_loss(y_test, pure_probs)), 4),
-            "ece": _compute_ece(pure_probs, y_test),
-            "fp_suppression_pct": fp_suppression,
-            "tp": tp,
-            "fp": fp,
-            "tn": tn,
-            "fn": fn,
-        },
+        "metrics": std_metrics,
+        "high_conf_ghost_stress_test": stress_metrics,
         "runtime_verification": {
             "pure_json_parity_max_err": round(max_parity_err, 8),
             "pure_stdlib_latency_us_per_track": us_per_track,

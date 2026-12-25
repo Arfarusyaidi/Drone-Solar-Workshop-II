@@ -29,6 +29,13 @@ outputs/sim_3d_*.json
 # External autopilot source clones (never commit nested git repos)
 module_c/PX4-Autopilot/
 
+# Local packaging archives, scratch inventories, Colab staging & model backups
+*.zip
+project_file_list.txt
+module_a/models/backup_*/
+module_d/colab_staging/
+module_d/models/backup_before_colab_*/
+
 # OS / Environment
 .DS_Store
 Thumbs.db

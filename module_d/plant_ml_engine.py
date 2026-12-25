@@ -24,6 +24,7 @@ import argparse
 import json
 import math
 import time
+import warnings
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -568,6 +569,14 @@ def train_and_save_plant_models(
     return metrics_payload
 
 
+def check_bundle_sklearn_version(bundle: Mapping[str, Any]) -> Tuple[bool, str, str]:
+    """Compare the scikit-learn version recorded in a Module D bundle against runtime sklearn."""
+    runtime_ver = str(getattr(__import__("sklearn"), "__version__", "unknown"))
+    saved_ver = str(((bundle.get("metrics") or {}).get("sklearn_version")) or "unknown")
+    ok = saved_ver != "unknown" and saved_ver == runtime_ver
+    return ok, saved_ver, runtime_ver
+
+
 def load_plant_ml_bundle(
     *,
     bundle_path: Optional[Path] = None,
@@ -579,7 +588,17 @@ def load_plant_ml_bundle(
         if not auto_train:
             raise FileNotFoundError(f"Module D ML bundle not found: {b_path}")
         train_and_save_plant_models(bundle_path=b_path)
-    return joblib.load(b_path)
+    bundle = joblib.load(b_path)
+    if isinstance(bundle, Mapping):
+        ok, saved_ver, runtime_ver = check_bundle_sklearn_version(bundle)
+        if not ok and saved_ver != "unknown":
+            warnings.warn(
+                f"Module D bundle was trained with scikit-learn {saved_ver}, "
+                f"but runtime is {runtime_ver}. Retrain or align scikit-learn versions to avoid pickle drift.",
+                UserWarning,
+                stacklevel=2,
+            )
+    return bundle
 
 
 def read_saved_metrics(metrics_path: Optional[Path] = None) -> Optional[Dict[str, Any]]:
@@ -687,7 +706,13 @@ def predict_cluster_energy_kwh(
     reg = bundle["regressor"]
     pred_kwh = max(0.0, float(reg.predict(row)[0]))
     reg_meta = (bundle.get("metrics") or {}).get("regressor") or {}
-    resid_std = float(((reg_meta.get("expanding_cv") or {}).get("residual_std_kwh")) or 1500.0)
+    exp_cv = reg_meta.get("expanding_cv") or {}
+    resid_std = float(exp_cv.get("residual_std_kwh") or 1500.0)
+    cv_mean_r2 = exp_cv.get("cv_mean_r2")
+    n_total_refit = int(reg_meta.get("n_total_refit") or 0)
+    n_clusters = max(1, len(reg_meta.get("clusters") or []))
+    est_dates = (n_total_refit // n_clusters) if n_total_refit > 0 else 0
+    small_sample_warn = bool((cv_mean_r2 is not None and float(cv_mean_r2) < 0.0) or (0 < est_dates < 14))
     ci90_half = 1.645 * max(0.0, resid_std)
     out: Dict[str, Any] = {
         "cluster": str(cluster),
@@ -695,6 +720,9 @@ def predict_cluster_energy_kwh(
         "pred_ci90_low_kwh": round(max(0.0, pred_kwh - ci90_half), 2),
         "pred_ci90_high_kwh": round(pred_kwh + ci90_half, 2),
         "model": reg_meta.get("best_model", "Regressor"),
+        "cv_mean_r2": float(cv_mean_r2) if cv_mean_r2 is not None else None,
+        "small_sample_warning": small_sample_warn,
+        "small_sample_note": str(reg_meta.get("small_sample_note") or ""),
     }
     if actual_kwh is not None and math.isfinite(float(actual_kwh)) and float(actual_kwh) >= 0.0:
         act = float(actual_kwh)

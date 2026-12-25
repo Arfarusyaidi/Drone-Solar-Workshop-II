@@ -14,6 +14,7 @@ Follow these invariants whenever adding, refactoring, or merging code across Mod
 
 2. **Edge & Jetson Orin Nano Purity:**
    - Keep `module_b/module_b_edge.py`, `module_c/reactive_avoidance.py`, `module_c/sim_test.py`, `module_c/drone_hal.py` (lazy `pymavlink` only), and `pipeline/gcs_sync_agent.py` **pure Python 3.10+ standard library** (no `matplotlib`, `streamlit`, `pandas`, or `scipy` imports) so they run headlessly on the Jetson Orin Nano.
+   - For edge ML inside pure-stdlib modules, train offline (e.g., `scikit-learn` in `geo_verifier_model.py` / `avoidance_risk_model.py`) and export pure-JSON trees (`PureJsonGBDT` / `PureJsonRiskGBDT`). Always enforce deterministic **Hard Physics Safety Shields** around ML outputs (e.g., `n_eff < 2` cannot reach `verified` in Module B; `_ray_clear()` evaluates along the *candidate* heading vector `(b - a)` in Module C).
    - Always resolve repository paths via `Path(__file__).resolve().parent.parent` — never hardcode folder names (`workshop-ii`, `mod_b_edge_V2`).
 
 3. **Honest Sensor & Obstacle Semantics:**
@@ -26,6 +27,7 @@ Follow these invariants whenever adding, refactoring, or merging code across Mod
    - Isolate 1 Hz live telemetry/map updates inside `@st.fragment(run_every=...)` (never full-app `st.rerun(scope="app")` loops or `time.sleep` loops), and never re-center Leaflet/MapLibre viewports on coordinate updates while the operator is manually panning (`follow_drone=False` or post-drag).
 
 5. **Git, Runtime & Test Baseline Hygiene:**
-   - Verify the repository root contains `dashboard/dashboard.py` before running CLI or Streamlit commands (this workspace may nest the repo under `WORKSHOP-II-main/WORKSHOP-II-main/`); on Windows, if bare `python` hits the Store alias, invoke the project Python interpreter explicitly.
-   - Never commit unregistered nested Git repositories (e.g., `PX4-Autopilot`), virtualenvs, or ad-hoc simulation outputs (`outputs/sim_3d_*`).
+   - Verify the repository root contains `dashboard/dashboard.py` before running CLI or Streamlit commands (this workspace nests the repo under `WORKSHOP-II-main/WORKSHOP-II-main/`); on Windows, invoke `C:\Users\ASUS\AppData\Local\Python\bin\python.exe` if bare `python` hits the Store alias, and set `$env:YOLO_CONFIG_DIR = "$env:TEMP\ultralytics_cfg"` before running Ultralytics/YOLO commands to avoid read-only settings errors.
+   - Never commit unregistered nested Git repositories (e.g., `PX4-Autopilot`), virtualenvs, downloaded validation corpora (`module_a/validation_data/`), or ad-hoc simulation outputs (`outputs/sim_3d_*`). Note GitHub warns on files > 50 MB and blocks > 100 MB (e.g., `depth_anything_v2_vits.pth` is 94.62 MB).
    - Do not overwrite baseline `outputs/` regression fixtures (`len(packets) == 6`, `len(cat_df) == 33`) relied on by `tests/test_system_suite.py`.
+   - After AI, perception, or pipeline edits, run both `tests/test_ai_reliability_suite.py` and `tests/test_system_suite.py`.

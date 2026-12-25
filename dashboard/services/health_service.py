@@ -181,10 +181,24 @@ def collect_system_health() -> Dict[str, Any]:
         try:
             m_d = json.loads(ml_metrics_file.read_text(encoding="utf-8"))
             c_m = (m_d.get("classifier") or {}).get("metrics") or {}
-            r_m = (m_d.get("regressor") or {}).get("metrics") or {}
+            r_meta = m_d.get("regressor") or {}
+            r_m = r_meta.get("metrics") or {}
+            exp_cv = r_meta.get("expanding_cv") or {}
+            cv_r2 = exp_cv.get("cv_mean_r2")
+            extras = []
+            if cv_r2 is not None and float(cv_r2) < 0.0:
+                extras.append(f"small-sample CV R²={float(cv_r2):.2f}")
+            saved_sk = str(m_d.get("sklearn_version") or "")
+            try:
+                rt_sk = str(__import__("sklearn").__version__)
+                if saved_sk and saved_sk != rt_sk:
+                    extras.append(f"sklearn drift {saved_sk}!={rt_sk}")
+            except Exception:
+                pass
+            extra_str = f" · {' · '.join(extras)}" if extras else ""
             ml_note = (
                 f"Live ML ready ({c_m.get('model', 'Clf')} F1={c_m.get('f1', 0):.2f} · "
-                f"{r_m.get('model', 'Reg')} R²={r_m.get('r2', 0):.2f})"
+                f"{r_m.get('model', 'Reg')} R²={r_m.get('r2', 0):.2f}{extra_str})"
             )
         except Exception:
             ml_note = "Live ML bundle present"

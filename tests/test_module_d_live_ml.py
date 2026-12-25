@@ -111,6 +111,17 @@ def test_2_live_inference_monotonicity_and_alerts() -> None:
         actual_kwh=sunny["predicted_energy_kwh"] * 0.60,
     )
     assert alert_res["underperf_alert"] is True and alert_res["performance_ratio"] < 0.85, alert_res
+    assert alert_res["small_sample_warning"] is True, alert_res
+    assert alert_res["cv_mean_r2"] is not None and alert_res["cv_mean_r2"] < 0.0, alert_res
+    assert alert_res["small_sample_note"], alert_res
+
+    # sklearn version drift checker (match vs simulated Colab 1.6.1 mismatch)
+    ok_ver, saved_v, rt_v = PME.check_bundle_sklearn_version(bundle)
+    assert ok_ver is True and saved_v == rt_v, (ok_ver, saved_v, rt_v)
+    drifted = {"metrics": {"sklearn_version": "1.6.1"}}
+    ok_drift, saved_d, rt_d = PME.check_bundle_sklearn_version(drifted)
+    if rt_d != "1.6.1":
+        assert ok_drift is False and saved_d == "1.6.1", (ok_drift, saved_d, rt_d)
     print(f"       PASS (healthy={healthy['risk_pct']}%, degraded={degraded['risk_pct']}%, sunny={sunny['predicted_energy_kwh']} kWh)")
 
 
@@ -131,6 +142,7 @@ def test_4_system_health_live_ml_badge() -> None:
     md = health["components"]["Module D (Plant Analytics)"]
     assert md["status"] == "Healthy", md
     assert "Live ML ready" in md["detail"], md
+    assert "CV" in md["detail"] or "small-sample" in md["detail"].lower(), md
     print(f"       PASS ({md['detail']})")
 
 
@@ -142,11 +154,18 @@ def test_5_streamlit_live_workbench_ui() -> None:
     assert not at.exception, at.exception
     at.radio(key="nav_page").set_value("Mission History").run()
     assert not at.exception, at.exception
-    # Switch to the Module D tab (3rd tab)
+    # Switch to the Module D tab (3rd tab) and verify Energy forecast simulator surfaces 90% PI & small-sample caveat
     assert len(at.tabs) >= 3
-    at.tabs[2].open().run() if hasattr(at.tabs[2], "open") else at.run()
+    at.session_state["hist_tabs"] = ":material/bolt: Solar plant & inverter analytics (Module D)"
+    at.run()
     assert not at.exception, at.exception
     assert not at.error, [e.value for e in at.error]
+    at.segmented_control(key="mod_d_live_tool").set_value("Energy forecast simulator").run()
+    assert not at.exception, at.exception
+    captions_text = " ".join(c.value for c in at.caption)
+    alerts_text = " ".join(w.value for w in list(at.warning) + list(at.info))
+    assert "90%" in captions_text and "kWh" in captions_text, f"Expected 90% PI caption, got: {captions_text}"
+    assert "expanding" in alerts_text.lower() or "6 dates" in alerts_text.lower(), f"Expected small-sample CV alert, got: {alerts_text}"
     print("       PASS")
 
 
